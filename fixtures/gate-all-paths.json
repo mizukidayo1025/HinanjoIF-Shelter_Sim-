@@ -159,8 +159,8 @@
      "metrics_hash": "d175f615f089f095f44ba3ef288e45938692d67414fe429d964de7be945eaa0f"
     },
     "outage": {
-     "world_hash": "abe11218a9eb540513466352fc8e84c5086b2603ad67b543b2f2b2af5568b6f6",
-     "events_hash": "0a588378b5a345964eea0d8bde417e21fe04fa5ae0f56064a075add7d062092b",
+     "world_hash": "1ead4ba432656c78eaa42646ba3c5989e5087248d0765cf16f0038ae9f2e6be2",
+     "events_hash": "6fe45ecfab0e56c990429346e3628be483c329c76e2ed7ed41d727dd555381ce",
      "metrics_hash": "601b78c719a0c960949bfdb1b5cb327482d3f55d76bd64582414d096ff3c6f91"
     },
     "water-outage": {

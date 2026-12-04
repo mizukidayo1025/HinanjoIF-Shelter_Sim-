@@ -50,7 +50,7 @@ applyは、指定minuteの世界を保存したRunから戻し（その分以前
 
 Program ID、effect ID、modifier IDは安定しています。eventにはeffect ID、source ID、可能な場合は親原因、compiler種別・版、source文章SHA-256、仮定、単位、依存Policyを記録します。元文章は世界へ複製しません（記録はsource文章のSHA-256だけです）。資源配布、shipment遅延、staff不在、水停止は既存の型付きhandlerが処理します。
 
-施設稼働modifierは、有効な稼働単位数のうち最も厳しい上限を適用します。各期限は自身のmodifier IDだけを除き、残りの上限または保存した基準値に戻します。modifierと競合する直接の故障・復旧やBranch availability変更は拒否します。staff不在と水停止には明示的な復旧eventがあります。一回限りの操作には期限を指定できません。
+施設稼働modifierは、有効な稼働単位数のうち最も厳しい上限を適用します。各期限は自身のmodifier IDだけを除き、残りの上限または保存した基準値に戻します。modifierと競合する直接の故障・復旧やBranch availability変更は拒否します。modifierの期間は[`start_minute`, `end_minute`)で、確かめ（`program::validate`）は終わりの分にはmodifierがもうないものとして扱います。そのため、`facility_outage`の期限eventは、同じ分のほかのevent（Scenarioの`facility_outage`・`facility_recovery`、同じprogramの次の`facility_outage`の開始）より先に処理します（priority −10。#679、#680）。staff不在と水停止には明示的な復旧eventがあります。一回限りの操作には期限を指定できません。
 
 GuardExpressionは上限付きASTです。最大20 node、深さ4、固定fieldと比較・boolean operatorのみを許可します。dispatcherはASTを直接解釈し、Python eval、コード実行、動的import、event trigger chainを使いません。guardがfalseなら抑止eventだけ記録し、対象subsystemは変えません。`target.*`と`zone.occupancy`は、その効果の対象（施設・区画）で評価します。図面の変更の操作は対象をpayloadの`target_id`に持つので、それも対象として読みます（#194）。`eq`・`ne`は、数値（整数・小数）どうしなら数として比べ（`0`と`0.0`は等しい）、真偽値と数値は等しいとみなしません（#196）。開始がguardで抑止された効果の期限切れも、抑止として記録します（環境の変更を含む。#195）。guardは開始のeventだけが持ちます。開始が適用されたあとに予定へ入るevent（職員の復帰、遅らせた配送、歩いて来る到着の歩きの終わり。phaseは`derived`）は、始まったことの続きなのでguardを写さず、もう一度評価しません（#89）。
 

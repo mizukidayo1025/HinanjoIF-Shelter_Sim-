@@ -117,3 +117,60 @@ def test_scenario_rejects_reused_event_sequence() -> None:
 
     with pytest.raises(ValidationError, match="duplicate IDs in scheduled event sequences"):
         ScenarioSpec.model_validate(scenario_json)
+
+
+def _spatial_scenario_without_geometry() -> dict:
+    """A recorded Scenario with `spatial_constraints`, its `facility_geometry` removed."""
+    from support.initial_corpus import load_corpus
+
+    document = next(
+        json.loads(case["scenario"])
+        for case in load_corpus()
+        if "spatial_constraints" in json.loads(case["scenario"])["model_configs"]
+    )
+    document["model_configs"].pop("facility_geometry")
+    return document
+
+
+def test_scenario_rejects_spatial_constraints_without_facility_geometry() -> None:
+    """spatial_constraints without facility_geometry is a refused input, not a KeyError
+    (#716)."""
+    with pytest.raises(ValidationError, match="spatial_constraints requires facility_geometry"):
+        ScenarioSpec.model_validate(_spatial_scenario_without_geometry())
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        pytest.param("append_no_id", id="source-without-id"),
+        pytest.param(["SRC-X"], id="string-source"),
+        pytest.param({"SRC-X": {}}, id="mapping-of-sources"),
+    ],
+)
+def test_population_context_rejects_malformed_provenance_sources(sources: object) -> None:
+    """Provenance sources that are not records with an ID are a refused input, not a KeyError
+    or TypeError (#717)."""
+    from sheltersim.experiments.initial_scenario import (
+        InitialScenarioBuilder,
+        InitialScenarioRequest,
+    )
+
+    scenario = (
+        InitialScenarioBuilder()
+        .build(
+            InitialScenarioRequest(
+                municipality="Synthetic municipality", disaster="earthquake", evacuees=6, seed=7
+            )
+        )
+        .scenario
+    )
+    document = scenario.model_dump(mode="json")
+    assert "population_context" in document["model_configs"]
+    ScenarioSpec.model_validate(document)
+    if sources == "append_no_id":
+        document["provenance"]["sources"].append({"title": "no id"})
+    else:
+        document["provenance"]["sources"] = sources
+
+    with pytest.raises(ValidationError, match="provenance sources must be records with an ID"):
+        ScenarioSpec.model_validate(document)

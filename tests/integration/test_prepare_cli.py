@@ -200,3 +200,25 @@ def test_run_requires_explicitly_frozen_scenario_input(tmp_path: Path, capsys) -
 
     assert raised.value.code == 2
     assert "reviewed frozen preview" in capsys.readouterr().err
+
+
+def test_prepare_refuses_spatial_constraints_without_facility_geometry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """prepare --scenario refuses this input with a message, not a traceback (#716)."""
+    from support.initial_corpus import load_corpus
+
+    document = next(
+        json.loads(case["scenario"])
+        for case in load_corpus()
+        if "spatial_constraints" in json.loads(case["scenario"])["model_configs"]
+    )
+    document["model_configs"].pop("facility_geometry")
+    scenario_path = tmp_path / "scenario.json"
+    scenario_path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(SystemExit) as raised:
+        main(["prepare", "--scenario", str(scenario_path)])
+
+    assert raised.value.code == 2
+    assert "could not prepare scenario" in capsys.readouterr().err

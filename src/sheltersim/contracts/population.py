@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import Field, model_validator
 
@@ -24,7 +24,10 @@ class PersonContext(ExtensionModel):
     guardian_status: Literal["accompanied", "unaccompanied", "not_applicable"] | None = None
     daily_rhythm_id: Identifier | None = None
     medication_support: bool | None = None
-    care_support_needs: tuple[SupportKind, ...] = Field(default=(), max_length=8)
+    # Each kind at most once (unique_care_support_needs), so one person may need all of them.
+    care_support_needs: tuple[SupportKind, ...] = Field(
+        default=(), max_length=len(get_args(SupportKind))
+    )
     pet_count: int | None = Field(default=None, strict=True, ge=0, le=20)
     information_access: tuple[Identifier, ...] | None = None
     usual_wake_minute: int | None = Field(default=None, strict=True, ge=0, lt=1440)
@@ -110,6 +113,11 @@ def validate_population_context(scenario: Any) -> None:
             raise ValueError("household membership conflicts with immutable initial profiles")
         seen_members.update(members)
         claimed_sources.update(household.source_ids)
-    sources = {source["id"] for source in scenario.provenance.get("sources", [])}
+    records = scenario.provenance.get("sources", [])
+    if not isinstance(records, (list, tuple)) or not all(
+        isinstance(source, dict) and isinstance(source.get("id"), str) for source in records
+    ):
+        raise ValueError("provenance sources must be records with an ID")
+    sources = {source["id"] for source in records}
     if not claimed_sources <= sources:
         raise ValueError("population context provenance references an unknown source")

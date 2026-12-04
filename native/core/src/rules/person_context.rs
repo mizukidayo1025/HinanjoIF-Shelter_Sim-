@@ -161,7 +161,7 @@ pub fn parse(raw: &V) -> Result<PersonFields> {
             }
             "care_support_needs" => {
                 let mut seen = HashSet::new();
-                for kind in items(value, 8)? {
+                for kind in items(value, SUPPORT_KINDS.len())? {
                     let kind = text(kind)?;
                     if !SUPPORT_KINDS.contains(&&**kind) || !seen.insert(kind.clone()) {
                         return refused();

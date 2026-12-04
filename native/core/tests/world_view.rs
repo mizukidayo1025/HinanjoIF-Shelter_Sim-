@@ -517,6 +517,12 @@ fn a_person_context_is_read_as_the_contract_reads_it() {
     ] {
         assert_eq!(person_context::parse(&v(bad.clone())), Err(refused.clone()), "{bad}");
     }
+    // One person may need every support kind (the nine of `SupportKind`); a tenth would repeat one (#713).
+    let every_kind = json!({"care_support_needs": [
+        "medical_assessment", "medication_support", "caregiver_assistance", "privacy_accommodation",
+        "mobility_assistance", "hygiene_support", "emotional_support", "language_access", "dependent_assistance"
+    ]});
+    assert!(person_context::parse(&v(every_kind)).is_ok());
 }
 
 #[test]

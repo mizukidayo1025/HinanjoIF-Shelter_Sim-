@@ -558,6 +558,11 @@ class InitialScenarioBuilder:
         operator_population_sources = (
             *request.evacuation_selection.source_ids,
             *request.population_conditions.source_ids,
+            *(
+                source_id
+                for rhythm in request.population_conditions.daily_rhythms
+                for source_id in rhythm.source_ids
+            ),
         )
         for source_id in operator_population_sources:
             source_records.setdefault(

@@ -451,3 +451,206 @@ fn saved_points_that_are_not_ones_are_errors() {
     assert!(restored(&fixture, &moved.to_bytes(), &stored.pieces).is_err());
     assert!(restored(&fixture, &bytes, &stored.pieces).is_ok());
 }
+
+/// The return walks of the people of `run`'s log from `from` on (minute, agent, route edges, status).
+fn returns_after(run: &PlainRun, from: i64) -> Vec<(i64, String, String, String)> {
+    let [blocks, _] = run.log_block_counts().unwrap();
+    (0..blocks)
+        .flat_map(|block| run.log_block_json(block).unwrap())
+        .map(|raw| serde_json::from_slice::<serde_json::Value>(&raw).unwrap())
+        .filter(|record| record["event"]["due_minute"].as_i64().unwrap() >= from)
+        .filter(|record| record["event"]["event_type"] == "agent_travel_complete" && record["event"]["payload"]["purpose"] == "return")
+        .map(|record| {
+            let event = &record["event"];
+            (
+                event["due_minute"].as_i64().unwrap(),
+                event["payload"]["agent_id"].as_str().unwrap().to_owned(),
+                event["payload"]["route_edge_ids"].to_string(),
+                record["status"].to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A Run restored before the dispatch in which a geometry event closes a route goes on as the Run
+/// that never stopped, also where an event later in that dispatch walks someone home along the
+/// route (#664): `route_closed` with its closing moved to minute 7 and onto the sleeping area's way
+/// in (`route_corridor_sleeping`), the minute A003's toilet service completes and A003 walks home
+/// along it. The Run that never stopped holds the people's router of an earlier tick; one restored
+/// at minute 7, or at minute 6 (nobody walks in that tick), holds none when the dispatch begins.
+#[test]
+fn a_run_restored_before_a_route_closes_walks_people_home_as_the_run_did() {
+    let mut fixture = load::entry("tick_core", "route_closed");
+    const CLOSING: i64 = 7;
+    for event in fixture["world"]["event_queue"].as_array_mut().unwrap() {
+        event["payload"]["target_id"] = serde_json::json!("route_corridor_sleeping");
+        if event["event_id"] == "effect-event-0" {
+            event["due_minute"] = serde_json::json!(CLOSING);
+        }
+    }
+    let ticks = fixture["expected"]["ticks"].as_i64().unwrap();
+    let mut run = PlainRun::of_entry(&fixture).unwrap();
+    let mut stored = Stored::default();
+    let mut points = Vec::new();
+    for at in 1..=ticks {
+        run.step().unwrap();
+        if at % 60 == 0 {
+            flush(&run, &mut stored, false);
+        }
+        if at == CLOSING - 1 || at == CLOSING {
+            points.push((at, run.saved_point().unwrap().to_bytes()));
+        }
+    }
+    flush(&run, &mut stored, true);
+    let end = digests_of(&run);
+    let kept = returns_after(&run, CLOSING);
+    // The walk home the closing's dispatch planned: along the route, as the router of before it says.
+    assert_eq!(kept.first().map(|walk| (walk.0, walk.1.as_str())), Some((CLOSING + 2, "A003")), "{kept:?}");
+    for (minute, point) in &points {
+        let mut again = restored(&fixture, point, &stored.pieces).unwrap();
+        assert_eq!(again.minute().unwrap(), *minute);
+        for _ in *minute..ticks {
+            again.step().unwrap();
+        }
+        let built = returns_after(&again, CLOSING);
+        assert_eq!(kept.iter().take(3).collect::<Vec<_>>(), built.iter().take(3).collect::<Vec<_>>(), "the return walks, restored at minute {minute}");
+        assert_eq!(digests_of(&again), end, "restored at minute {minute}");
+    }
+}
+
+/// A Scenario of 100 people in `sleeping`, four toilets in `toilet` and two people at most on
+/// each edge of the corridor (`layout_routing.max_agents_in_transit_by_edge`): many choices of a
+/// toilet find every route full and record capacity waits.
+fn edge_capacity_scenario() -> Vec<u8> {
+    use serde_json::json;
+    let fraction = |index: u64, step: u64| (index * step % 97) as f64 / 97.0;
+    let profiles: Vec<serde_json::Value> = (1..=100_u64)
+        .map(|index| {
+            let mobility = if index % 5 == 0 { "assisted" } else { "independent" };
+            json!({
+                "group_id": format!("G{:03}", (index - 1) / 4 + 1),
+                "id": format!("A{index:03}"),
+                "initial_needs": {"fatigue": fraction(index, 29), "hunger": fraction(index, 53), "toilet_urgency": fraction(index, 37)},
+                "initial_zone_id": "sleeping",
+                "mobility": mobility,
+                "provenance": {"generator": "synthetic-balanced-v1", "seed": 2026, "source_kind": "synthetic"},
+                "rng_key": format!("profile:A{index:03}"),
+                "schema_version": 2,
+                "stress_sensitivity": fraction(index, 61),
+                "support_need": fraction(index, 17) * 0.6,
+            })
+        })
+        .collect();
+    let toilet = |n: u64| json!({"capacity": 1, "id": format!("toilet_{n}"), "kind": "toilet", "working_units": 1, "zone_id": "toilet"});
+    let edge = |from: &str, to: &str| json!({"closed": false, "from_zone_id": from, "id": format!("{from}_{to}"), "to_zone_id": to, "travel_minutes": 1});
+    let zone = |id: &str, capacity: serde_json::Value, x: f64, y: f64| json!({"capacity": capacity, "display_x": x, "display_y": y, "id": id, "name": id});
+    let capacities: serde_json::Map<String, serde_json::Value> =
+        [("corridor", "desk"), ("corridor", "sleeping"), ("corridor", "toilet"), ("desk", "corridor"), ("sleeping", "corridor"), ("toilet", "corridor")]
+            .iter()
+            .map(|(from, to)| (format!("{from}_{to}"), json!(2)))
+            .collect();
+    serde_json::to_vec(&json!({
+        "duration_minutes": 60,
+        "facilities": [toilet(1), toilet(2), toilet(3), toilet(4)],
+        "id": "edge_capacity",
+        "model_configs": {
+            "behavior": {"mode": "offline", "source_type": "assumption"},
+            "layout_routing": {"max_agents_in_transit_by_edge": capacities, "schema_version": 1, "source_id": "ASM-A05-ROUTE-EDIT-V1", "source_type": "assumption"},
+            "shared_operations": {"policy_version": "shared-operations-v1", "schema_version": 1},
+            "staff_dynamics": {},
+            "staff_operations": {},
+        },
+        "profiles": profiles,
+        "provenance": {"description": "Synthetic test Scenario; values are illustrative, not measured."},
+        "scheduled_events": [],
+        "schema_version": 3,
+        "seed": 2026,
+        "staff": [{"id": "S01", "skills": ["support"], "zone_id": "toilet"}],
+        "zone_edges": [edge("corridor", "desk"), edge("corridor", "sleeping"), edge("corridor", "toilet"), edge("desk", "corridor"), edge("sleeping", "corridor"), edge("toilet", "corridor")],
+        "zones": [zone("corridor", json!(null), 1.0, 0.0), zone("desk", json!(8), 1.0, 1.0), zone("sleeping", json!(120), 0.0, 0.0), zone("toilet", json!(20), 2.0, 0.0)],
+    }))
+    .unwrap()
+}
+
+/// A Run that adds a toilet (`add_toilet`, its id `effect-toilet-…`) and is saved before the next
+/// change of its world goes on, restored there, as the Run that never stopped (#665): the same
+/// digests tick by tick, the log among them, the choice of a toilet recording its capacity waits
+/// in the same order. The Run that never stopped holds the added toilet last in its table; the
+/// restored one holds it by its ID, before `toilet_1`.
+#[test]
+fn a_run_restored_after_a_toilet_is_added_goes_on_as_the_run_did() {
+    let entry = PlainRun::entry_of_json(&sheltersim_core::initial::entry(&edge_capacity_scenario()).unwrap()).unwrap();
+    let mut run = PlainRun::of_entry(&entry).unwrap();
+    run.advance(13).unwrap();
+    let program = serde_json::json!({
+        "schema_version": 1, "program_id": "manual-add_toilet", "narrative": "add a toilet", "source_text": "add a toilet",
+        "simulation_start_minute": 13,
+        "effects": [{
+            "effect_id": "effect-1", "op": "add_toilet", "target_selector": {"kind": "zone", "target_id": "corridor"},
+            "start_minute": 15, "end_minute": null, "parameters": {"count": 1}, "units": "toilet_stall",
+            "source_id": "screen-builder-v1", "policy_dependencies": ["facility_capacity"], "reversible": true,
+        }],
+        "support_mode": "native",
+        "compiler_provenance": {"compiler_kind": "manual", "compiler_version": "screen-builder-v1"},
+    });
+    run.apply_effect_program_json(&serde_json::to_vec(&program).unwrap()).unwrap();
+    run.advance(3).unwrap();
+    run.seal_stores().unwrap();
+    let mut stored = Stored::default();
+    flush(&run, &mut stored, false);
+    let point = run.saved_point().unwrap().to_bytes();
+    let mut again = restored(&entry, &point, &stored.pieces).unwrap();
+    assert_eq!(again.world_parts().unwrap(), run.world_parts().unwrap());
+    assert_eq!(digests_of(&again), digests_of(&run));
+    let order =
+        |run: &PlainRun| run.loaded.cell.with(|world| world.rows().unwrap().facilities.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>()).unwrap();
+    assert!(order(&run).iter().any(|id| id.starts_with("effect-toilet-")), "{:?}", order(&run));
+    let waits = |run: &PlainRun| run.loaded.cell.with(|world| world.log().unwrap().positions_of_type("zone_edge_capacity_wait").len()).unwrap();
+    let waits_at_the_point = waits(&run);
+    while run.minute().unwrap() < run.duration().unwrap() {
+        let minute = run.minute().unwrap();
+        run.step().unwrap();
+        again.step().unwrap();
+        assert_eq!(
+            digests_of(&again),
+            digests_of(&run),
+            "after the tick of minute {minute}; the facilities: restored {:?}, went on {:?}",
+            order(&again),
+            order(&run)
+        );
+    }
+    assert!(waits(&run) > waits_at_the_point, "no capacity wait after the saved point");
+}
+
+/// A Run started from a world in the middle of a Run (`rumor_texts.json`'s `rumor`, at minute 40,
+/// whose log leaves actions open) holds the open actions its log leaves, as a Run restored there
+/// does (`ActiveActions::of_log`), and goes on to minute 120 as that restored Run does (#667).
+#[test]
+fn a_run_started_from_a_world_with_open_actions_goes_on_as_the_run_restored_there() {
+    use sheltersim_core::rules::action_lifecycle::ActiveActions;
+    let entry = load::entry("rumor_texts", "rumor");
+    let mut run = PlainRun::of_entry(&entry).unwrap();
+    let start = run.minute().unwrap();
+    assert_eq!(start, 40);
+    let open = run.loaded.cell.with(|world| ActiveActions::of_log(&world.log().unwrap()).unwrap().len()).unwrap();
+    assert!(open > 0, "the log of rumor leaves no action open");
+    let point = run.saved_point().unwrap().to_bytes();
+    let held = run.loaded.run.borrow().actions.len();
+    let mut stored = Stored::default();
+    flush(&run, &mut stored, true);
+    let mut again = restored(&entry, &point, &stored.pieces).unwrap();
+    assert_eq!(again.loaded.run.borrow().actions.len(), open);
+    let end = 120;
+    run.advance((end - start) as u64).unwrap();
+    again.advance((end - start) as u64).unwrap();
+    assert_eq!(run.minute().unwrap(), end);
+    assert_eq!(again.minute().unwrap(), end);
+    let (ours, metrics) = digests_of(&run);
+    let (theirs, their_metrics) = digests_of(&again);
+    let differ: Vec<&str> = ours.iter().zip(&theirs).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+    assert!(
+        held == open && differ.is_empty() && metrics == their_metrics,
+        "the Run from the world holds {held} open actions, its log leaves {open}; at {end} the parts {differ:?} differ, the samples' digests {}",
+        if metrics == their_metrics { "agree" } else { "differ" }
+    );
+}

@@ -709,7 +709,7 @@ pub fn validate(view: &View<'_>) -> Result<()> {
 fn replay_history(view: &View<'_>, parsed: &Parsed, log: &EventLog, minute: i64) -> Result<IndexMap<Arc<str>, Map>> {
     let mut seen: HashSet<Arc<str>> = HashSet::new();
     let mut care: IndexMap<Arc<str>, Map> = IndexMap::new();
-    for item in &parsed.history {
+    for (index, item) in parsed.history.iter().enumerate() {
         let event_id: Arc<str> = Arc::from(text(item, "event_id"));
         if cmp_i64(field(item, "minute"), minute) == Some(Ordering::Greater) || seen.contains(&event_id) {
             return value_error("shared_operations_v1 history has future, duplicate, or unordered records");
@@ -736,7 +736,7 @@ fn replay_history(view: &View<'_>, parsed: &Parsed, log: &EventLog, minute: i64)
         if event_type == "care_support_transition" {
             replay_care_transition(parsed, &mut care, item, request_id)?;
         } else if event_type == "staff_support_continuity" {
-            replay_continuity(parsed, &mut care, item, request_id)?;
+            replay_continuity(parsed, &mut care, item, &parsed.history[index + 1..], request_id)?;
         }
     }
     Ok(care)
@@ -785,23 +785,34 @@ fn replay_care_transition(parsed: &Parsed, care: &mut IndexMap<Arc<str>, Map>, i
 }
 
 /// One `staff_support_continuity` record: a request requeued after its assigned care, or ended.
-fn replay_continuity(parsed: &Parsed, care: &mut IndexMap<Arc<str>, Map>, item: &Fields, request_id: Arc<str>) -> Result<()> {
+/// `later` is the history after the record.
+///
+/// A truncated history may begin a request at its requeue, the records before it dropped. The
+/// record does not tell the request's household and support kind. Either the head is still at the
+/// record and tells them, or the request has gone on since (assigned again, ended), and its next
+/// retained record, a care transition written after the requeue, tells them (#656).
+fn replay_continuity(parsed: &Parsed, care: &mut IndexMap<Arc<str>, Map>, item: &Fields, later: &[Fields], request_id: Arc<str>) -> Result<()> {
     let prior = care.get(&request_id).cloned();
     let saved = match parsed.support_requests.get(&request_id) {
         Some(V::Map(saved)) => Some(saved),
         _ => None,
     };
     let status = text(item, "status");
+    let mut next = None;
     let created = match &prior {
         None => {
-            if !parsed.truncated || (status == "requeued" && saved.is_none()) {
+            if !parsed.truncated {
+                return value_error("support continuity must follow an active care transition");
+            }
+            let at_head = saved.is_some_and(|saved| eq(field(saved, "latest_event_id"), field(item, "event_id")) && text(saved, "status") == "requested");
+            if status == "requeued" && !at_head {
+                next = next_care_transition(later, &request_id);
+            }
+            if status == "requeued" && saved.is_none() && next.is_none() {
                 return value_error("support continuity must follow an active care transition");
             }
             if let Some(saved) = saved {
-                if !eq(field(saved, "agent_id"), field(item, "agent_id"))
-                    || !eq(field(saved, "latest_event_id"), field(item, "event_id"))
-                    || text(saved, "status") != "requested"
-                {
+                if !eq(field(saved, "agent_id"), field(item, "agent_id")) || (!at_head && next.is_none()) {
                     return value_error("truncated support continuity does not match the active request");
                 }
             }
@@ -815,7 +826,7 @@ fn replay_continuity(parsed: &Parsed, care: &mut IndexMap<Arc<str>, Map>, item: 
         }
     };
     if status == "requeued" {
-        let source = prior.as_ref().or(saved).expect("one of them is there, as checked above");
+        let source = prior.as_ref().or(next).or(saved).expect("one of them is there, as checked above");
         let state = care_state(CareFields {
             request_id: field(item, "request_id"),
             agent_id: field(item, "agent_id"),
@@ -831,6 +842,14 @@ fn replay_continuity(parsed: &Parsed, care: &mut IndexMap<Arc<str>, Map>, item: 
         care.shift_remove(&request_id);
     }
     Ok(())
+}
+
+/// The care transition that is the next record of a request in `later`, if its next record is one.
+fn next_care_transition<'a>(later: &'a [Fields], request_id: &str) -> Option<&'a Fields> {
+    later
+        .iter()
+        .find(|item| matches!(text(item, "event_type"), "care_support_transition" | "staff_support_continuity") && text(item, "request_id") == request_id)
+        .filter(|item| text(item, "event_type") == "care_support_transition")
 }
 
 /// A care request head that the retained history no longer holds (a truncated history): its

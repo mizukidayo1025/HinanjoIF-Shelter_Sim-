@@ -57,7 +57,7 @@ FIFO位置、待ち開始、サービス中、完了をイベントで記録し�
 | 給水 | `hydration_growth_per_minute × 1440 ÷ min(hydration_relief, hydration_action_threshold)` | `resource_service.service_minutes` |
 | 配食 | 平均の `hunger_growth × 1440 ÷ min(hunger_relief, hunger_action_threshold)` | 同上 |
 
-図面のある設備は、`capacity`にかかわらず1か所で1人ずつしかサービスしないため（`physical_service_capacity`）、1台として数えます。給水と配食の利用回数は、Scenarioの係数から求めた上限の近似です。Agentはニーズが閾値に達してから向かい、回復は0で止まるので、1回のサービスで少なくとも `min(回復量, 閾値)` が減ります。給水と配食は、同じzoneに担当技能を持つ職員がいないと始まらないため、zoneごとに台数と職員数の小さい方を稼働台数 `c` とします。`resource_service` がないScenarioでは、給水と配食を `not_modeled` とします。
+図面（`facility_geometry`）に点のある設備は、`capacity`にかかわらず1か所で1人ずつしかサービスしないため（中核の`rules/service.rs`の`service_capacity`）、1台として数えます。中核は`movement_model`の節がなくても`facility_geometry`から図面に置いた世界を作るので、`movement_model`の有無によりません（#737）。給水と配食の利用回数は、Scenarioの係数から求めた上限の近似です。Agentはニーズが閾値に達してから向かい、回復は0で止まるので、1回のサービスで少なくとも `min(回復量, 閾値)` が減ります。給水と配食は、同じzoneに担当技能を持つ職員がいないと始まらないため、zoneごとに台数と職員数の小さい方を稼働台数 `c` とします。`resource_service` がないScenarioでは、給水と配食を `not_modeled` とします。
 
 利用率が1以上なら「休みなく稼働しても需要を処理できない」、0.8を超えれば「長い待ち行列が起きやすい」、職員がいなければ「一度も始まらない」と警告します。トイレは公的な計画目安を下回る場合も警告します。時間帯の集中、故障、移動時間、列に並ぶ場所の広さは考慮しません。たとえば100人・既定のトイレ3基（4–8分）では、利用率は約1.04です。
 

@@ -36,7 +36,7 @@ fn the_records_are_sorted_json_with_a_newline_and_read_back() {
         run_id: "r",
         scenario_id: "s",
         scenario_version: 1,
-        seed: 1,
+        seed: 1.into(),
         model_versions: &engine,
         evidence: br#"{"schema_version":1}"#,
         created_at: "2026-11-15T01:30:00Z",
@@ -50,7 +50,17 @@ fn the_records_are_sorted_json_with_a_newline_and_read_back() {
     }
     assert_eq!(files.create_run("p", &new).unwrap(), run);
     assert_eq!(text(files.create_run("p", &NewRun { scenario_version: 2, ..new.clone() })), "run_id_conflict");
-    assert_eq!(text(files.create_run("p", &NewRun { run_id: "r2", seed: -1, ..new.clone() })), "invalid seed");
+    for seed in ["-1", "1.0", "1e3"] {
+        assert_eq!(text(files.create_run("p", &NewRun { run_id: "r2", seed: seed.parse().unwrap(), ..new.clone() })), "invalid seed");
+    }
+    // A Scenario's seed is any int from 0 (#698, #699): kept as it is, past 2^53 and 64 bits too.
+    for (run_id, seed) in [("r3", "9007199254740992"), ("r4", "18446744073709551623")] {
+        files.create_run("p", &NewRun { run_id, seed: seed.parse().unwrap(), ..new.clone() }).unwrap();
+        let text = fs::read_to_string(dir.path().join(format!("p/runs/{run_id}/run.json"))).unwrap();
+        assert!(text.contains(&format!("\"seed\":{seed},")), "{text}");
+        assert_eq!(files.run_record("p", run_id).unwrap()["seed"].to_string(), seed);
+        files.remove_run("p", run_id).unwrap();
+    }
     assert_eq!(text(files.create_run("p", &NewRun { run_id: "r2", model_versions: &json!({"a": 1}), ..new.clone() })), "invalid model versions");
     assert_eq!(text(files.create_run("p", &NewRun { run_id: "r2", evidence: b"{}", ..new.clone() })), UNSUPPORTED);
     assert_eq!(text(files.set_run_status("p", "r", "done")), "unsupported run status");

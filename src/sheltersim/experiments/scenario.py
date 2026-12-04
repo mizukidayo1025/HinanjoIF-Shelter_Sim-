@@ -34,6 +34,7 @@ from sheltersim.scenario_authoring.configs.infrastructure import (
     dependent_facilities,
 )
 from sheltersim.scenario_authoring.configs.models import InformationSpreadConfig, Mobility
+from sheltersim.scenario_authoring.configs.queueing import check_facility_queue_config
 from sheltersim.scenario_authoring.event_kinds import EventKind
 
 StableId = Annotated[
@@ -579,7 +580,10 @@ class ScenarioSpec(ContractModel):
                 if event.event_type in {"resource_reserve", "resource_release", "resource_consume"}:
                     if not _is_stable_payload_id(payload.get("reservation_id")):
                         raise ValueError(f"event {event.id!r} reservation_id must be a stable ID")
-                    if payload.get("agent_id") not in {item.id for item in self.profiles}:
+                    agent_id = payload.get("agent_id")
+                    if not isinstance(agent_id, str) or agent_id not in {
+                        item.id for item in self.profiles
+                    }:
                         raise ValueError(f"event {event.id!r} references an unknown Agent")
                 if event.source_id is None:
                     raise ValueError(f"event {event.id!r} requires a source_id")
@@ -760,19 +764,14 @@ class ScenarioSpec(ContractModel):
                             f"event {event.id!r} has an invalid {event.event_type} payload"
                         )
                     stressor_id = payload.get("stressor_id")
+                    stressor_zone_id = payload.get("zone_id")
                     if (
                         not _is_stable_payload_id(stressor_id)
                         or stressor_id in environmental_stressors
-                        or payload.get("zone_id") not in zone_ids
+                        or not isinstance(stressor_zone_id, str)
+                        or stressor_zone_id not in zone_ids
                     ):
                         raise ValueError(f"event {event.id!r} has invalid environmental targets")
-                    active_in_zone = sum(
-                        other.payload.get("zone_id") == payload.get("zone_id")
-                        and other.due_minute <= event.due_minute < other.payload["until_minute"]
-                        for other in environmental_stressors.values()
-                    )
-                    if active_in_zone >= 16:
-                        raise ValueError("a zone can have at most 16 active stressor events")
                     environmental_stressors[stressor_id] = event
                 elif event.event_type == "staff_shift_change":
                     if set(payload) != {"staff_id", "until_minute"}:
@@ -817,6 +816,21 @@ class ScenarioSpec(ContractModel):
                     or until_minute > self.duration_minutes
                 ):
                     raise ValueError(f"event {event.id!r} has an invalid until_minute")
+        # The stressors start in the order the Run takes the events (that of `canonical_json`), so
+        # the limit counts in that order, whatever the input's order (#743).
+        started_stressors: list[PlannedEventSpec] = []
+        for event in sorted(
+            environmental_stressors.values(),
+            key=lambda item: (item.due_minute, item.priority, item.sequence, item.id),
+        ):
+            active_in_zone = sum(
+                other.payload["zone_id"] == event.payload["zone_id"]
+                and event.due_minute < other.payload["until_minute"]
+                for other in started_stressors
+            )
+            if active_in_zone >= 16:
+                raise ValueError("a zone can have at most 16 active stressor events")
+            started_stressors.append(event)
         if self.initial_stock is not None:
             for resource_id in ("water_ml", "food_meal_units"):
                 total = getattr(self.initial_stock, resource_id) + sum(
@@ -982,6 +996,7 @@ class ScenarioSpec(ContractModel):
                 {**self.model_configs, "movement_model": movement_config},
             )
         selected_models(self.model_configs)
+        check_facility_queue_config(self.model_configs)
         behavior_config = self.model_configs.get("behavior", {})
         profile_ids = {profile.id for profile in self.profiles}
         for field_name in (

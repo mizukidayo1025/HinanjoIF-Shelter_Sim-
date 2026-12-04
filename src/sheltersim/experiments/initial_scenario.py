@@ -558,6 +558,11 @@ class InitialScenarioBuilder:
         operator_population_sources = (
             *request.evacuation_selection.source_ids,
             *request.population_conditions.source_ids,
+            *(
+                source_id
+                for rhythm in request.population_conditions.daily_rhythms
+                for source_id in rhythm.source_ids
+            ),
         )
         for source_id in operator_population_sources:
             source_records.setdefault(
@@ -968,7 +973,9 @@ class InitialScenarioBuilder:
             },
         }
         model_configs["body_dynamics"] = canonical_body_config(None)
-        if core_suite_selected:
+        # body-feedback-complete-v2's sleep-debt balance (ASM-SLEEP-DEBT-BALANCE-V1, the Model
+        # Catalog's defaults of the model) goes with the model, not with the whole suite (#734).
+        if request.body_dynamics_policy_id == "body-feedback-complete-v2":
             model_configs["body_dynamics"]["awake_sleep_debt_minutes_per_minute"] = 0.5
             model_configs["body_dynamics"]["rest_sleep_debt_recovery_per_minute"] = 0.0
         model_configs["staff_operations"] = canonical_staff_operations_config(None)
@@ -1954,10 +1961,10 @@ def _apply_selected_policy_parameter_overrides(
         parsed_social = SocialPropagationParameters.from_mapping(
             model_configs["social_propagation"]
         )
+        # The parsed config keeps its source: the selected social model's (#735).
         model_configs["social_propagation"] = {
             **asdict(parsed_social),
             "source_type": "assumption",
-            "source_id": "ASM-SOCIAL-PROPAGATION-V1",
         }
     if "information_spread" in touched_sections:
         from sheltersim.scenario_authoring.configs.models import InformationSpreadConfig

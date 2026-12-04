@@ -129,6 +129,34 @@ def test_a_floor_plan_station_counts_as_one_unit_whatever_its_capacity(
     assert _rows(_with(generated_scenario, enlarge_main_station))["water"]["units"] == stations
 
 
+def test_a_floor_plan_counts_one_unit_per_toilet_without_a_movement_model(
+    generated_scenario_with,
+) -> None:
+    # The core makes movement_v1 from facility_geometry alone, and a placed facility then serves
+    # one person at a time whether or not movement_model is in the Scenario (#737).
+    def three_large_toilets(document: dict) -> None:
+        toilets = [item for item in document["facilities"] if item["kind"] == "toilet"]
+        for index, item in enumerate(toilets):
+            item["capacity"] = 6
+            item["working_units"] = 6 if index < 3 else 0
+        for point in document["model_configs"]["facility_geometry"]["service_points"]:
+            point["service_capacity"] = 6
+
+    def drop_movement_model(document: dict) -> None:
+        three_large_toilets(document)
+        del document["model_configs"]["movement_model"]
+
+    scenario = generated_scenario_with(evacuees=100)
+    with_model = _rows(_with(scenario, three_large_toilets))["toilet"]
+    plan_only = _rows(_with(scenario, drop_movement_model))["toilet"]
+    assert with_model["units"] == 3
+    assert (plan_only["units"], plan_only["utilization"], plan_only["status"]) == (
+        with_model["units"],
+        with_model["utilization"],
+        with_model["status"],
+    )
+
+
 def test_research_fixture_water_is_far_beyond_one_station() -> None:
     water = _rows(ScenarioSpec.load(RESEARCH_OPERATIONAL_100_7D))["water"]
     assert water["uses_per_person_day"] == pytest.approx(0.006 * 1440 / 0.25)

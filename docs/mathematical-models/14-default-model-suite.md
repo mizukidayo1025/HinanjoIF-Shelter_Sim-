@@ -23,7 +23,7 @@ Model CatalogとScenario provenanceは、オペレータID、係数、source/ass
 ## 適用入口
 
 - 初期Scenario生成（CLI `prepare` とProject/API経由）は新規defaultsとしてsuiteを作る。
-- CLI `prepare` は未選択のScenario入力にsuiteを追加する。既存Policy Registry付き入力はそのまま。
+- CLI `prepare` は未選択のScenario入力にsuiteを追加する。既存Policy Registry付き入力はそのまま。suiteは全部入れるか何も入れないかのどちらかで、suiteの外に残す入力（`priority-rule-v1` など明示の行動variant、suiteと違うaffect、有効な `social_proximity`）は行動モデルもprovenanceも書き換えない（#732）。
 - Web Demoのscenario editorは通常のutility-softmax presetを新規Scenarioとしてsuite化する。priority-ruleを明示選択した場合はsuiteで上書きしない。
 - 直接読み込んで実行する既存Scenario、Run、Checkpointは自動で書き換えない。
 - 比較・研究Scenarioはschema 1/2で旧Policyを指定できる。suiteとcore domain個別上書きの混用は拒否する。

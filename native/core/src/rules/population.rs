@@ -3189,7 +3189,7 @@ fn context_is_plain(value: &V) -> Result<ContextParts> {
     }
     match map.get("care_support_needs") {
         None => {}
-        Some(V::List(items)) if items.len() <= 8 => {
+        Some(V::List(items)) if items.len() <= SUPPORT_KINDS.len() => {
             let mut seen = HashSet::new();
             for item in items {
                 let V::Str(kind) = item else {

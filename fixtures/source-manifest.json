@@ -1292,11 +1292,12 @@
         "minimum_zone_frontage_m": 1.8,
         "frontage_rule": "a room narrower than the minimum is widened to it and the difference is taken from the sleeping zone; the requested shares are kept when the building cannot fit the minimum for every room",
         "default_gross_area": "at least 80 m², grown by 5% steps until the sleeping zone holds the population at the area heuristic and every room has the minimum frontage",
-        "route_speed_m_per_minute": 60
+        "route_speed_m_per_minute": 60,
+        "equipment_footprint_wall_gap_m": 0.01
       },
       "context_sources": [],
       "calibration_status": "uncalibrated synthetic geometry",
-      "notes": "A generic editable plan for drafts with no real floor plan. The 1.8 m minimum matches the accessible-route width the generator already checks (ACCESSIBLE_ROUTE_MIN_WIDTH_M); it is not taken from a cited standard and does not show legal compliance or evacuation safety of any real building. Saved Scenarios keep the geometry they were generated with."
+      "notes": "A generic editable plan for drafts with no real floor plan. The 1.8 m minimum matches the accessible-route width the generator already checks (ACCESSIBLE_ROUTE_MIN_WIDTH_M); it is not taken from a cited standard and does not show legal compliance or evacuation safety of any real building. An equipment footprint pushed back into its zone stops 0.01 m inside the zone edge, because every zone edge carries a wall and the floor-plan rechecks reject a footprint within 1e-8 m of a wall; the gap is a drawing margin, not a measured installation clearance. Saved Scenarios keep the geometry they were generated with."
     },
     {
       "id": "ASM-SYNTHETIC-HOUSEHOLD-TEMPLATES-V1",

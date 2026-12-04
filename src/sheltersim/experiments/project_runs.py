@@ -22,6 +22,37 @@ from sheltersim.storage.projects import ProjectStore, StorageError, digest
 
 # The fields of a KPI row that are not metrics.
 KPI_LABELS = frozenset({"minute_index", "time_semantics", "record_kind", "run_id", "branch_id"})
+# The metrics a KPI row can hold (the core's `history::kpi_row`: the sample's KPIs of
+# `frame::kpis` and the resource ledger's columns where the Run has a ledger), so a plan's metric
+# names are checked before anything is computed (#733).
+KPI_METRICS = frozenset(
+    {
+        "toilet_queue_length",
+        "toilet_active_users",
+        "toilet_working_units",
+        "toilet_wait_count",
+        "toilet_wait_total_minutes",
+        "toilet_wait_mean_minutes",
+        "toilet_wait_max_minutes",
+        "toilet_wait_mean_24h_minutes",
+        "stress_mean",
+        "stress_high_count",
+        "staff_assigned_task_count",
+        "staff_busy_count",
+        "staff_load_ratio",
+        "unresolved_support_request_count",
+        "support_no_qualified_worker_count",
+        "support_no_qualified_worker_request_minutes",
+        "support_fairness_promoted_assignment_count",
+        "support_wait_staff_busy_request_minutes",
+        "support_wait_staff_off_shift_request_minutes",
+        *(
+            f"{resource}_{column}"
+            for resource in ("water_ml", "food_meal_units")
+            for column in ("initial", "delivered", "served", "losses", "remaining", "reserved")
+        ),
+    }
+)
 # Rows per page of the history answer (its largest page).
 _PAGE = 100
 
@@ -71,8 +102,9 @@ def compute_run(
     api: Any, project_id: str, run_id: str, scenario: ScenarioSpec, *, offline: bool
 ) -> dict[str, Any]:
     """Creates a Run of the Scenario in the Project and computes its branch `main` to the end:
-    the branch's record (from the Run's answer). `offline` makes it an offline experiment; else
-    the configured LLM mode is the Run's, as on the server."""
+    the branch's record (from the Run's answer). `offline` makes it an offline experiment, and
+    refuses a Run that is there with another LLM mode; else the configured LLM mode is the Run's,
+    as on the server."""
     ensure_project(api, project_id)
     revision = save_revision(api, project_id, scenario)
     request: dict[str, Any] = {
@@ -83,6 +115,16 @@ def compute_run(
     if offline:
         request["execution_mode"] = "offline"
     api.post([project_id, "runs"], request)
+    if offline:
+        from sheltersim.web.stored_runs import llm_settings
+
+        # A Run that is there keeps the LLM mode it was created with (#738).
+        saved = llm_settings(api.store, project_id, run_id)
+        if saved is not None and saved["mode"] != "offline":
+            raise ValueError(
+                f"run {run_id} was created with LLM mode {saved['mode']}; "
+                "--offline cannot change the LLM mode of a Run"
+            )
     api.post(
         [project_id, "runs", run_id, "resume"],
         {"branch_id": "main", "target_minute": scenario.duration_minutes},

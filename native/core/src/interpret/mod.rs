@@ -715,7 +715,7 @@ fn offline_result(request: &Request, parsed: Parsed, eligible: &[&Primitive], fa
     let mut reason = reason.to_owned();
     let issues = match parsed {
         Parsed::Parsed(plan) => {
-            if parse::covers_all_clauses(&request.text)? {
+            if parse::covers_all_clauses(&request.text, &request.summary.zones)? {
                 return Ok(match validate_plan(&plan, &request.summary, eligible) {
                     Ok(()) => Answer {
                         status: "compiled",

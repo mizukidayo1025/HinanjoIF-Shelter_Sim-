@@ -8,6 +8,7 @@ screens (#376).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -304,3 +305,27 @@ def test_selected_statistics_with_subtotals_are_unused_and_reported(
         warning.startswith("取得した統計（6行）は、年齢構成にも世帯人数にも使えません")
         for warning in preview["warnings"]
     )
+
+
+@pytest.mark.parametrize("seed", [2**53, 2**63])
+def test_a_startable_preview_with_a_seed_past_2_53_is_approved_into_a_run(
+    ui_project_api, generated_request, seed
+) -> None:
+    """A Scenario's seed is any int from 0 (`ScenarioSpec.seed`), so a preview of a seed of 2**53
+    and more says it can start, and its approval makes the Run of that seed (#698)."""
+    preview = _preview(ui_project_api, generated_request(seed=seed))
+    assert preview["can_start"] is True
+    assert preview["approval_blockers"] == []
+    assert preview["scenario"]["seed"] == seed
+
+    ui_project_api.workspace.approve(
+        "project",
+        {
+            "preview_id": preview["preview_id"],
+            "approved_hash": preview["approved_hash"],
+            "approved": True,
+            "run_id": "run",
+        },
+    )
+
+    assert json.loads(ui_project_api.files.run_record("project", "run"))["seed"] == seed

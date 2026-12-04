@@ -36,7 +36,7 @@ fn store_with_run(dir: &TempDir) -> ProjectFiles {
                 run_id: "r",
                 scenario_id: "s",
                 scenario_version: 1,
-                seed: 1,
+                seed: 1.into(),
                 model_versions: &engine,
                 evidence: br#"{"schema_version":1}"#,
                 created_at: "2026-11-15T01:30:00Z",

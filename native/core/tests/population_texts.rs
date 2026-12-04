@@ -775,3 +775,54 @@ fn a_departure_primitive_the_rule_refuses_says_its_text() {
     );
     case.handler_says(&program, "EventApplicationError", "only 0 admitted dynamic residents are available to leave");
 }
+
+/// The generated world with the claim of `views_claims`: A001 starts it and, past the query
+/// threshold, asks staff about it at minute 0, so `information_spread_v1` holds A001's request and
+/// counts 1. Added to it is the approved `depart_evacuees` primitive of `departure_program`, due at
+/// `minute` for one person of `zone`, initial ones included.
+fn claims_with_a_departure(minute: i64, zone: &str) -> Value {
+    let mut entry = cases::entry(FILE, "views_claims");
+    let departure = cases::entry(FILE, "departure_program");
+    let mut event = program_event(&departure, "depart_evacuees");
+    event["due_minute"] = json!(minute);
+    event["sequence"] = json!(12);
+    event["payload"]["include_initial"] = json!(true);
+    event["payload"]["count"] = json!(1);
+    event["payload"]["zone_id"] = json!(zone);
+    entry["world"]["event_queue"].as_array_mut().unwrap().push(event);
+    entry["world"]["id_counters"]["event"] = json!(13);
+    entry["world"]["model_state"]["effect_program_v1"] = departure["world"]["model_state"]["effect_program_v1"].clone();
+    entry
+}
+
+/// A `depart_evacuees` primitive that takes someone who asked staff about a claim (#669): the
+/// departure takes their request out and counts it out, so the whole check of the world the
+/// handler asks after its writes passes, the event is applied, and the Run goes on.
+#[test]
+fn a_departure_primitive_of_someone_who_asked_about_a_claim_is_applied() {
+    use sheltersim_core::events::EventStatus;
+    use sheltersim_core::host::Host;
+    use sheltersim_core::plain::PlainRun;
+    use sheltersim_core::state::information::{InformationRow, NAME as INFORMATION};
+
+    let mut run = PlainRun::of_entry(&claims_with_a_departure(45, "food")).unwrap();
+    let requests = |run: &PlainRun| {
+        run.loaded
+            .cell
+            .with(|world| {
+                let info = world.row::<InformationRow>(INFORMATION).unwrap();
+                let who: Vec<String> = info.support_requests.iter().map(|request| request.agent_id.to_string()).collect();
+                (who, info.counters.support_requests, world.rows().unwrap().agents.get("A001").map(|agent| agent.zone_id.to_string()))
+            })
+            .unwrap()
+    };
+    for minute in 0..45 {
+        assert_eq!(run.step().ok(), Some(minute));
+    }
+    assert_eq!(requests(&run), (vec!["A001".to_owned()], 1, Some("food".to_owned())));
+    let stepped = run.step().map_err(|error| format!("{error:?}"));
+    let record = run.host.find_record("effect-event-0").unwrap().map(|logged| logged.status);
+    assert_eq!((stepped, record), (Ok(45), Some(EventStatus::Applied)));
+    assert_eq!(requests(&run), (Vec::new(), 0, None));
+    assert_eq!(run.advance(u64::MAX).map_err(|stopped| format!("{stopped:?}")).map(|_| run.minute().unwrap()), Ok(run.duration().unwrap()));
+}

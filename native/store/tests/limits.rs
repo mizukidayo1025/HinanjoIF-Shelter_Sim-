@@ -37,7 +37,7 @@ fn a_computation_past_the_limit_stops_with_its_lines_whole() {
             run_id: "r",
             scenario_id: "s",
             scenario_version: 1,
-            seed: 1,
+            seed: 1.into(),
             model_versions: &engine,
             evidence: br#"{"schema_version":1}"#,
             created_at: "2026-11-15T01:30:00Z",

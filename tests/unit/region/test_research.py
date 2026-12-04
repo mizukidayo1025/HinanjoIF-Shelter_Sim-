@@ -229,6 +229,15 @@ def test_research_reads_every_public_service_for_the_selected_municipality(
     assert "placeholder-app-id" not in json.dumps(result.model_dump(mode="json"))
 
 
+def test_research_sends_the_table_item_describe_table_offers(public_data, research_request) -> None:
+    """A tab (表章項目) selection reaches e-Stat as cdTab instead of failing the fetch."""
+    result = RegionResearchService().research(research_request(estat_category_codes={"tab": "020"}))
+
+    assert "e-Stat APIから統計を取得できませんでした。" not in result.unknowns
+    assert len(result.population_observations) == 3
+    assert any("getStatsData" in url and "cdTab=020" in url for url in public_data.urls)
+
+
 @pytest.mark.parametrize(
     ("host", "failure"),
     [(host, failure) for host in HOSTS for failure in FAILURES],

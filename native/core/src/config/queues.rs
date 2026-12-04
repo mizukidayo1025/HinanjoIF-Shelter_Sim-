@@ -55,6 +55,7 @@ fn config_error<T>(text: &str) -> Read<T> {
 
 const NOT_AN_OBJECT: &str = "facility_queues config must be an object";
 const UNSUPPORTED_SERVICE: &str = "queue abandonment limits contain an unsupported service";
+const BAD_CAPACITY: &str = "queue capacities must map facility IDs to non-negative integers or null";
 
 /// `exactly_int`: Some for an int (refused past i64), None for any other value.
 fn exactly_int(value: &V) -> Read<Option<i64>> {
@@ -79,8 +80,9 @@ fn real_number(value: &V) -> Read<Option<f64>> {
     }
 }
 
-/// Python's `value != 1`.
-fn is_not_one(value: &V) -> bool {
+/// Python's `value != 1`: the check of `schema_version`, which the choice of a facility reads too
+/// (`rules::travel`).
+pub fn is_not_one(value: &V) -> bool {
     match value {
         V::Int(number) => *number != 1,
         V::Float(number) => *number != 1.0,
@@ -98,19 +100,31 @@ fn config_errors(raw: &V, need_weighted: bool) -> Read<()> {
     let V::Map(config) = raw else {
         return config_error(NOT_AN_OBJECT);
     };
-    if !need_weighted {
-        return Ok(());
-    }
     const FIELDS: [&str; 5] =
         ["schema_version", "queue_capacity_by_facility", "abandon_after_minutes_by_service", "retry_delay_minutes", "persistence_urgency_threshold"];
-    if config.keys().any(|key| !FIELDS.contains(&&**key)) {
+    if need_weighted && config.keys().any(|key| !FIELDS.contains(&&**key)) {
         return config_error(NOT_AN_OBJECT);
     }
+    // The schema and the capacities are checked under either policy: the choice of a facility reads
+    // them whichever queue model runs (`rules::travel`, #742).
     if let Some(schema) = config.get("schema_version") {
         // Python's `!=`: `1.0` and `True` pass.
         if is_not_one(schema) {
             return config_error("facility_queues requires schema_version 1");
         }
+    }
+    if let Some(capacities) = config.get("queue_capacity_by_facility") {
+        let V::Map(capacities) = capacities else {
+            return config_error(BAD_CAPACITY);
+        };
+        for capacity in capacities.values() {
+            if !matches!(capacity, V::Null) && !exactly_int(capacity)?.is_some_and(|capacity| capacity >= 0) {
+                return config_error(BAD_CAPACITY);
+            }
+        }
+    }
+    if !need_weighted {
+        return Ok(());
     }
     let mut limits: Vec<&V> = Vec::new();
     if let Some(given) = config.get("abandon_after_minutes_by_service") {

@@ -759,12 +759,15 @@ where
     H::Error: From<WriteError>,
 {
     let restores = native.kind == HandlerKind::FacilityRecovery;
-    let result = (|| {
+    let result = (|| -> std::result::Result<Vec<Made>, H::Error> {
         let holding = tick.holding()?;
         let program = holding.held(effects::MARKER, "the world holds another effect_program_v1");
         let infrastructure = holding.held(handlers::INFRASTRUCTURE, "the world holds another infrastructure state");
-        let inputs = handlers::FacilityIn { program: &program, infrastructure: &infrastructure, shared_absent: !holding.contains("shared_operations_v1") };
-        tick.world(|world| handlers::facility_units(world, &inputs, row, restores))
+        let shared_absent = !holding.contains("shared_operations_v1");
+        let inputs = handlers::FacilityIn { program: &program, infrastructure: &infrastructure, shared_absent };
+        let mut made: Vec<Made> = tick.world(|world| handlers::facility_units(world, &inputs, row, restores))?.into_iter().collect();
+        made.extend(handlers::facility_units_after(tick.cell, tick.host, &infrastructure, shared_absent, row)?);
+        Ok(made)
     })();
     let made = result?;
     Ok(Handled::records(made.into_iter().map(Record::from).collect()))

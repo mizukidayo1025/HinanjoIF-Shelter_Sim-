@@ -135,3 +135,21 @@ def test_a_router_that_records_nothing_is_an_error() -> None:
 
     with pytest.raises(RuntimeError, match="without recording the call"):
         _ask(RouterLink(Silent(_settings(LLMMode.OFFLINE), provider=OfflineProvider())))
+
+
+def test_record_mode_without_an_api_key_has_no_analysis_link(tmp_path) -> None:
+    """Record mode with no API key (`.env.example` left as it is): the server's llm-status says
+    the AI is off, so the answers made with an LLM are the answers without one: no link, as in
+    offline mode, rather than the Provider's error (#697)."""
+    from sheltersim.llm.link import analysis_link
+    from sheltersim.storage.projects import ProjectStore
+    from sheltersim.web.server import llm_status
+
+    settings = LLMSettings(mode=LLMMode.RECORD, api_key=None)
+    assert llm_status(settings)["available"] is False
+    store = ProjectStore(tmp_path)
+    store.create_project("p")
+    link = analysis_link(
+        store, "p", "r", operation="questions", branch_id="main", settings=settings
+    )
+    assert link is None

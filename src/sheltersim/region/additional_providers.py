@@ -450,9 +450,12 @@ class ConfiguredRegionalDataProvider:
                     and _normalize(name) != _normalize(requested_name)
                 ):
                     continue
+                # A row matched by neither name nor the selected code (a code without a
+                # selected code to compare it with) is kept only for a source whose
+                # configured scope is the requested municipality.
                 if (
                     name is None
-                    and code is None
+                    and not (request.municipality_code and code)
                     and _normalize(config.geographic_scope) != _normalize(requested_name)
                 ):
                     continue

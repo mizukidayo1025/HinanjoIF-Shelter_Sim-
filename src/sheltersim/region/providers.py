@@ -708,12 +708,14 @@ class EStatProvider:
         if period_code:
             params["cdTime"] = period_code
         for dimension_id, code in (category_codes or {}).items():
-            match = re.fullmatch(r"cat(\d{2})", dimension_id)
+            # describe_table offers the table item (表章項目) "tab" beside the catNN dimensions;
+            # e-Stat selects it with cdTab.
+            match = re.fullmatch(r"tab|cat(\d{2})", dimension_id)
             if match is None or not code:
                 raise ValueError(
-                    "e-Stat category selections must use a catNN dimension and a class code"
+                    "e-Stat category selections must use a tab or catNN dimension and a class code"
                 )
-            params[f"cdCat{match.group(1)}"] = code
+            params["cdTab" if dimension_id == "tab" else f"cdCat{match.group(1)}"] = code
         response_document = _get_json_object(f"{self.base_url}/getStatsData?{urlencode(params)}")
         response_sha256 = hashlib.sha256(
             json.dumps(
@@ -735,10 +737,11 @@ class EStatProvider:
             values = [values]
         observations: list[dict[str, Any]] = []
         for item in values if isinstance(values, list) else ():
-            if not isinstance(item, dict) or "@value" not in item:
+            # The JSON of e-Stat API 3.0 puts the number, the element's text, in "$".
+            if not isinstance(item, dict) or "$" not in item:
                 continue
             try:
-                numeric_value = float(item["@value"])
+                numeric_value = float(item["$"])
             except (TypeError, ValueError):
                 continue
             observations.append(
@@ -753,12 +756,12 @@ class EStatProvider:
                     "category_codes": {
                         key[1:]: str(value)
                         for key, value in item.items()
-                        if key.startswith("@cat") and value is not None
+                        if _is_selectable_dimension(key) and value is not None
                     },
                     "category_labels": {
                         key[1:]: category_labels.get(key[1:], {}).get(str(value), "")
                         for key, value in item.items()
-                        if key.startswith("@cat") and value is not None
+                        if _is_selectable_dimension(key) and value is not None
                     },
                     "value": numeric_value,
                     "unit": str(item.get("@unit")) if item.get("@unit") else None,
@@ -766,6 +769,11 @@ class EStatProvider:
                 }
             )
         return tuple(observations)
+
+
+def _is_selectable_dimension(key: str) -> bool:
+    """A VALUE attribute of a dimension fetch_table can select: @tab or @catNN."""
+    return key == "@tab" or key.startswith("@cat")
 
 
 def _nested_text(value: Any) -> str | None:

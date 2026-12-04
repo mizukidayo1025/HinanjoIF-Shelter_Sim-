@@ -252,7 +252,7 @@ class FakePublicData:
                 "@time": ESTAT_PERIOD_CODE,
                 "@cat01": code,
                 "@unit": "人",
-                "@value": value,
+                "$": value,
             }
             for code, _, value in self.age_classes
         ]

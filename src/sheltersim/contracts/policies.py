@@ -30,6 +30,9 @@ CORE_MODEL_SUITES: dict[str, dict[str, str]] = {
 }
 CORE_MODEL_SUITE_MODELS_V1 = CORE_MODEL_SUITES[CORE_MODEL_SUITE_V1]
 CORE_MODEL_SUITE_MODELS = CORE_MODEL_SUITES[CORE_MODEL_SUITE_V2]
+# The psychology models that hold the life state the affect, body dynamics and care outcome
+# models read (the core's `Catalog::is_life_state`).
+LIFE_STATE_PSYCHOLOGY_MODELS = frozenset(_CATALOG["life_state_psychology"])
 
 # Pre-research psychology models stay installed so saved Runs and Checkpoints
 # replay exactly and remain usable as comparison controls. The mark lives here,

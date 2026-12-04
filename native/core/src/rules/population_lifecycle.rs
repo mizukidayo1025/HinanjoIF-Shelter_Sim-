@@ -789,8 +789,8 @@ struct Information {
 }
 
 /// The information part of `archive_person`, of a world that holds the namespace: the person's
-/// beliefs and pressure leave, their contacts are archived, and the claims they started are kept
-/// with everyone's beliefs in them, deferred.
+/// beliefs, pressure and requests to staff leave, their contacts are archived, and the claims they
+/// started are kept with everyone's beliefs in them, deferred, and leave the requests of who stays.
 fn archive_information(world: &World, agent_id: &Arc<str>) -> Result<Information> {
     let mut contacts = Vec::new();
     let mut moved = Vec::new();
@@ -817,7 +817,7 @@ fn archive_information(world: &World, agent_id: &Arc<str>) -> Result<Information
             }
             moved.push((message_id, message, deferred));
         }
-        info.support_requests.retain(|item| item.agent_id != *agent_id);
+        info.forget_requests(agent_id, |id| moved.iter().any(|(message_id, _, _)| &**message_id == id));
         Information { beliefs, query_pressure: Some(query_pressure) }
     };
     for (key, contact) in contacts {

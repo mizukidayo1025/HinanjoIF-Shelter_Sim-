@@ -9,7 +9,9 @@ controller, and the sha256 of a new Run's records (the model versions and the ev
 answer), or the class and text of the error the evidence route raised. The core built the same
 bytes when they were recorded; `integration/test_initial_corpus.py` checks that it still does. The
 file is xz-compressed: the Scenarios share most of their text. Nothing records it again since the
-Python builder was removed (#430).
+Python builder was removed (#430). The 4 cases whose evidence raised `KeyError: 'source_id'` (a
+`staff` or `staff_dynamics` without its own source) hold the digest of the evidence the core makes
+of them since #731, the parameters' source being the model's assumption.
 """
 
 from __future__ import annotations

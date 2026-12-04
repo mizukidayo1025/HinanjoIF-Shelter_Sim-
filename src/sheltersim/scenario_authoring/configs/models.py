@@ -128,14 +128,18 @@ class InformationSpreadConfig:
                 raise ValueError(
                     f"information_spread {name} must be finite and between 0 and {maximum}"
                 )
-        if len(self.correction_source_reliability_by_id) > 100 or any(
-            not isinstance(source_id, str)
-            or not _INFORMATION_ID.fullmatch(source_id)
-            or type(value) not in (int, float)
-            or isinstance(value, bool)
-            or not math.isfinite(value)
-            or not 0.0 <= value <= 1.0
-            for source_id, value in self.correction_source_reliability_by_id.items()
+        if (
+            not isinstance(self.correction_source_reliability_by_id, dict)
+            or len(self.correction_source_reliability_by_id) > 100
+            or any(
+                not isinstance(source_id, str)
+                or not _INFORMATION_ID.fullmatch(source_id)
+                or type(value) not in (int, float)
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or not 0.0 <= value <= 1.0
+                for source_id, value in self.correction_source_reliability_by_id.items()
+            )
         ):
             raise ValueError(
                 "correction source reliability must map up to 100 source IDs to [0, 1]"

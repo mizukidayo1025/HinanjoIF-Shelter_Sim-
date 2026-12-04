@@ -175,3 +175,137 @@ def test_gsi_shelter_rows_hold_each_code_s_matchable_rows_for_the_browser(monkey
     # A CSV without the municipality's notes column.
     corpus = providers.gsi_shelter_rows(snapshot(SHELTER_CSV))
     assert {row[-1] for code in corpus for row in corpus[code]["rows"]} == {None}
+
+
+def test_estat_fetch_table_reads_values_from_the_dollar_key(monkeypatch) -> None:
+    """e-Stat API 3.0 JSON puts each VALUE's number in "$", not "@value".
+
+    The VALUE below is the getStatsData example in the official e-Stat API 3.0 manual
+    (https://www.e-stat.go.jp/api/api-info/e-stat-manual3-0).
+    """
+    document = {
+        "GET_STATS_DATA": {
+            "STATISTICAL_DATA": {
+                "TABLE_INF": {"@id": "0003084821", "TITLE": {"$": "世帯の家族類型"}},
+                "CLASS_INF": {
+                    "CLASS_OBJ": [
+                        {"@id": "area", "CLASS": [{"@code": "00000", "@name": "全国"}]},
+                        {"@id": "cat01", "CLASS": [{"@code": "000", "@name": "総数"}]},
+                    ]
+                },
+                "DATA_INF": {
+                    "VALUE": [
+                        {
+                            "@tab": "006",
+                            "@cat01": "000",
+                            "@area": "00000",
+                            "@time": "2012000000",
+                            "@unit": "世帯",
+                            "@annotation": "J1",
+                            "$": "28547900",
+                        }
+                    ]
+                },
+            }
+        }
+    }
+    monkeypatch.setattr(providers, "_get_json_object", lambda _url: document)
+
+    observations = providers.EStatProvider(app_id="placeholder").fetch_table("0003084821", "00000")
+
+    assert [item["value"] for item in observations] == [28547900.0]
+
+
+# e-Stat lists the table item (表章項目) as the class object "tab", beside cat01... and
+# answers getStatsData values with "@tab". The API selects it with cdTab.
+_ESTAT_TAB_CLASS_OBJECTS = [
+    {
+        "@id": "tab",
+        "@name": "表章項目",
+        "CLASS": [
+            {"@code": "020", "@name": "人口", "@unit": "人"},
+            {"@code": "1180", "@name": "人口構成比", "@unit": "%"},
+        ],
+    },
+    {
+        "@id": "cat01",
+        "@name": "年齢",
+        "CLASS": [
+            {"@code": "001", "@name": "0～14歳"},
+            {"@code": "002", "@name": "15～64歳"},
+            {"@code": "003", "@name": "65歳以上"},
+        ],
+    },
+    {"@id": "area", "@name": "地域", "CLASS": {"@code": "13107", "@name": "墨田区"}},
+    {"@id": "time", "@name": "時間軸", "CLASS": {"@code": "2020000000", "@name": "2020年"}},
+]
+
+
+def _estat_tab_document(url: str) -> dict:
+    if "getMetaInfo" in url:
+        return {
+            "GET_META_INFO": {
+                "METADATA_INF": {
+                    "TABLE_INF": {"@id": "0003445139", "TITLE": "年齢別人口"},
+                    "CLASS_INF": {"CLASS_OBJ": _ESTAT_TAB_CLASS_OBJECTS},
+                }
+            }
+        }
+    values = []
+    for tab, unit, numbers in (
+        ("020", "人", (30000, 180000, 62000)),
+        ("1180", "%", (11.0, 66.2, 22.8)),
+    ):
+        for cat, number in zip(("001", "002", "003"), numbers, strict=True):
+            values.append(
+                {
+                    "@tab": tab,
+                    "@cat01": cat,
+                    "@area": "13107",
+                    "@time": "2020000000",
+                    "@unit": unit,
+                    "$": str(number),
+                }
+            )
+    return {
+        "GET_STATS_DATA": {
+            "STATISTICAL_DATA": {
+                "TABLE_INF": {"TITLE": "年齢別人口"},
+                "CLASS_INF": {"CLASS_OBJ": _ESTAT_TAB_CLASS_OBJECTS},
+                "DATA_INF": {"VALUE": values},
+            }
+        }
+    }
+
+
+def test_estat_table_item_offered_by_describe_table_can_be_selected(monkeypatch) -> None:
+    """A dimension describe_table offers (tab) is accepted by fetch_table and sent as cdTab."""
+    urls: list[str] = []
+
+    def fake_get(url: str) -> dict:
+        urls.append(url)
+        return _estat_tab_document(url)
+
+    monkeypatch.setattr(providers, "_get_json_object", fake_get)
+    provider = providers.EStatProvider(app_id="test-app")
+    metadata = provider.describe_table("0003445139")
+    offered = {item["dimension_id"]: item for item in metadata["dimensions"]}
+    assert offered["tab"]["choices"][0]["code"] == "020"
+
+    provider.fetch_table(
+        "0003445139", "13107", period_code="2020000000", category_codes={"tab": "020"}
+    )
+    assert "cdTab=020" in urls[-1]
+
+
+def test_estat_rows_that_differ_only_by_table_item_keep_the_table_item(monkeypatch) -> None:
+    """Without a tab selection, count and share rows must not share one category_codes."""
+    monkeypatch.setattr(providers, "_get_json_object", _estat_tab_document)
+    records = providers.EStatProvider(app_id="test-app").fetch_table(
+        "0003445139", "13107", period_code="2020000000"
+    )
+
+    keys = [tuple(sorted(r["category_codes"].items())) for r in records]
+    assert len(records) == 6 and len(set(keys)) == len(keys)
+    assert records[0]["category_codes"] == {"tab": "020", "cat01": "001"}
+    assert records[0]["category_labels"] == {"tab": "人口", "cat01": "0～14歳"}

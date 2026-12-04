@@ -607,6 +607,57 @@ pub fn facility_units(world: &World, inputs: &FacilityIn<'_>, event: &EventRow, 
     .map(Some)
 }
 
+/// After a facility's outage or recovery (`facility_units`), which wrote the infrastructure's base
+/// units of the facility: the working units of the facilities under the active infrastructure
+/// outages, computed again as an infrastructure event computes them (`recalculate_capacity`), and
+/// their receipts where they changed (`infrastructure_receipts`). The facility itself is under none
+/// (`facility_units` refuses one that is), but its dependents may be: where its base units go to or
+/// from zero, they go out of service or come back with it (#683).
+pub fn facility_units_after<C: WorldCell, H: Host>(
+    cell: &C,
+    host: &mut H,
+    infrastructure: &Held,
+    shared_absent: bool,
+    event: &EventRow,
+) -> std::result::Result<Vec<Made>, H::Error> {
+    let ids = cell.with(|world| -> Result<BTreeSet<String>> {
+        match state(world, INFRASTRUCTURE, infrastructure)?.as_deref() {
+            Some(state @ V::Map(_)) => under_outages(state),
+            _ => Ok(BTreeSet::new()),
+        }
+    })??;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let config = Spec(None).get(cell, host)?;
+    Ok(cell.with(|world| -> Result<Vec<Made>> {
+        let previous = working_units(world)?;
+        let state = state_value(world, INFRASTRUCTURE, infrastructure)?;
+        write_capacities(world, &state, &config, ids)?;
+        infrastructure_receipts(world, shared_absent, &previous, event)
+    })??)
+}
+
+/// The facilities of the active outages (their `affected_facility_ids`).
+fn under_outages(state: &V) -> Result<BTreeSet<String>> {
+    let V::Map(outages) = item(state, "outages")? else {
+        return Err(Error::unsupported("the outages are not a plain dict"));
+    };
+    let mut ids = BTreeSet::new();
+    for outage in outages.values() {
+        if !item(outage, "active")?.is_truthy() {
+            continue;
+        }
+        let V::List(affected) = item(outage, "affected_facility_ids")? else {
+            return Err(Error::unsupported("the affected facilities are not a list"));
+        };
+        for id in affected {
+            ids.insert(kit::exact_str(id)?.to_string());
+        }
+    }
+    Ok(ids)
+}
+
 // ---- The operational transaction --------------------------------------------------------------------
 
 /// The end of `operational`, on the transaction's world. Without records, the world is validated
@@ -1452,6 +1503,20 @@ fn record_of(state: &V, kind: &str, id: &V) -> Result<V> {
     Ok(lookup(item(state, kind)?, id)?.cloned().unwrap_or(V::Null))
 }
 
+/// The working units of the facilities `ids`: their capacities under the active outages.
+fn write_capacities(world: &World, state: &V, config: &Infrastructure, ids: BTreeSet<String>) -> Result<()> {
+    let capacities = capacities_of(world, state, config)?;
+    let mut rows = world.rows_mut()?;
+    for id in ids {
+        let Some(units) = capacities.get(&id) else {
+            return Err(Error::unsupported("a facility has no base units"));
+        };
+        let facility = rows.facilities.get_mut(&id).ok_or_else(|| Error::Key(id.clone()))?;
+        facility.working_units = *units;
+    }
+    Ok(())
+}
+
 /// The facilities' capacities computed again after an infrastructure event.
 fn recalculate_capacity<C: WorldCell, H: Host>(
     cell: &C,
@@ -1474,16 +1539,7 @@ fn recalculate_capacity<C: WorldCell, H: Host>(
     let config = spec.get(cell, host)?;
     cell.with(|world| -> Result<()> {
         let state = infrastructure_state(world, inputs, cause)?;
-        let capacities = capacities_of(world, &state, &config)?;
-        let mut rows = world.rows_mut()?;
-        for id in ids {
-            let Some(units) = capacities.get(&id) else {
-                return Err(Error::unsupported("a facility has no base units"));
-            };
-            let facility = rows.facilities.get_mut(&id).ok_or_else(|| Error::Key(id.clone()))?;
-            facility.working_units = *units;
-        }
-        Ok(())
+        write_capacities(world, &state, &config, ids)
     })??;
     Ok(())
 }

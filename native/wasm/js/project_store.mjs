@@ -192,9 +192,13 @@ export function memoryTree(files = new Map()) {
 
 const missing = (error) => error?.name === "NotFoundError" || error?.name === "TypeMismatchError";
 
-/// A store in a folder of the origin private file system. Writing a whole file uses a
-/// synchronous access handle where there is one (a dedicated Worker) and a writable stream
-/// otherwise; `folder` gives run_store.mjs's opfsBackend, which only a dedicated Worker can use.
+/// A store in a folder of the origin private file system. Writing a whole file uses a writable
+/// stream, which writes beside the file and takes its place when it is closed: a write that fails,
+/// or a page closed part way, leaves the file as it was (a record written again keeps what it
+/// held, #638). Where a file handle has no writable stream (a Worker of an older Safari), a
+/// synchronous access handle writes the file in place: the new bytes first, then the file cut to
+/// their length, so a write that fails before its first byte leaves the file as it was too.
+/// `folder` gives run_store.mjs's opfsBackend, which only a dedicated Worker can use.
 export function opfsTree(directory) {
   async function folderOf(path, create) {
     let handle = directory;
@@ -233,20 +237,29 @@ export function opfsTree(directory) {
     async write(path, bytes) {
       const parent = await folderOf(path.slice(0, -1), true);
       const handle = await parent.getFileHandle(path.at(-1), { create: true });
-      if (typeof handle.createSyncAccessHandle === "function" && typeof WorkerGlobalScope !== "undefined") {
-        const access = await handle.createSyncAccessHandle();
-        try {
-          access.truncate(0);
-          let at = 0;
-          while (at < bytes.length) at += access.write(bytes.subarray(at), { at });
-          access.flush();
-        } finally {
-          access.close();
-        }
-      } else {
+      if (typeof handle.createWritable === "function") {
         const writable = await handle.createWritable();
-        await writable.write(bytes);
+        try {
+          await writable.write(bytes);
+        } catch (error) {
+          await writable.abort().catch(() => {});
+          throw error;
+        }
         await writable.close();
+        return;
+      }
+      const access = await handle.createSyncAccessHandle();
+      try {
+        let at = 0;
+        while (at < bytes.length) {
+          const count = access.write(bytes.subarray(at), { at });
+          if (!(count > 0)) throw new Error(`${path.join("/")}: the store took ${at} of the ${bytes.length} bytes of a write`);
+          at += count;
+        }
+        access.truncate(bytes.length);
+        access.flush();
+      } finally {
+        access.close();
       }
     },
     async list(path) {
@@ -467,6 +480,14 @@ export async function setRunStatus(tree, projectId, runId, status) {
   return { ...run, status };
 }
 
+/// Sets a Run's status to `running` while any of its branches is queued or running, else to
+/// `idle` (the native store's `settle_run_status`, #48): a branch computed in another tab keeps
+/// its Run running when this tab's computation of another branch ends (#636).
+export async function settleRunStatus(tree, projectId, runId, idle) {
+  const busy = (await branches(tree, projectId, runId)).some((record) => record.status === "queued" || record.status === "running");
+  return setRunStatus(tree, projectId, runId, busy ? "running" : idle);
+}
+
 function checkBranch(branch, runId) {
   const { branch_id, parent_branch_id, fork_minute, computed_until, checkpoint_hash, status } = branch;
   checkId(branch_id);
@@ -560,12 +581,20 @@ export function journalHead(wasm, text) {
   }
 }
 
-async function headOf(wasm, backend) {
-  const journal = await backend.open("journal.jsonl");
+/// The line of a stored Run's journal whose head hash is `hash`, among the lines a branch's head
+/// may be (the core's `Journal::heads`: the "export" line, a "saved" line, the "end" line), as
+/// `{ kind, minute, index, head }`; null where no such line has it.
+async function headOf(wasm, backend, hash) {
+  const file = await backend.open("journal.jsonl");
   try {
-    return journalHead(wasm, new TextDecoder().decode(journal.read(0, journal.size())));
+    const journal = new wasm.Journal(file.read(0, file.size()));
+    try {
+      return JSON.parse(journal.headsJson()).find((head) => head.head === hash) ?? null;
+    } finally {
+      journal.free();
+    }
   } finally {
-    journal.close();
+    file.close();
   }
 }
 
@@ -580,11 +609,12 @@ export function stepRecords(tree) {
     projects: () => projects(tree),
     runIds: (projectId) => runIds(tree, projectId),
     writeBranch: (projectId, runId, record) => writeBranch(tree, projectId, runId, record),
-    // A branch's status and its Run's: the same status.
+    // A branch's status, and its Run's as the summary of its branches' (the native store's
+    // `set_branch_status`): running while any of them is queued or running, else this status.
     setStatus: async (projectId, runId, branchId, status) => {
       const record = await branchRecord(tree, projectId, runId, branchId);
       await writeBranch(tree, projectId, runId, { ...record, status });
-      await setRunStatus(tree, projectId, runId, status);
+      await settleRunStatus(tree, projectId, runId, status);
     },
     setRunStatus: (projectId, runId, status) => setRunStatus(tree, projectId, runId, status),
   };
@@ -617,7 +647,11 @@ export async function computeBranch({ wasm, tree, projectId, runId, branchId, pa
 }
 
 /// Reads a branch's stored Run back and checks it against its digests (readAndVerify) and its
-/// record: a branch with a head must be complete, verified and end at its record's head.
+/// record: every piece must hold the bytes its line says, a Run stored to its end must reach its
+/// "end" line's digests, and a branch with a head must hold the line its record names, at the
+/// record's minute. That line is any a head may be: the "end" line of a branch computed to its end
+/// (a `completed` branch's head is), a "saved" line of one paused, cancelled or interrupted on the
+/// way, the "export" line of one not computed yet (#635).
 export async function verifyBranch(wasm, tree, projectId, runId, record) {
   const journal = await tree.read([...branchPath(projectId, runId, record.branch_id), "journal.jsonl"]);
   if (journal === null || journal.length === 0) {
@@ -633,8 +667,8 @@ export async function verifyBranch(wasm, tree, projectId, runId, record) {
   }
   if (back.complete && !back.verified) fail(`branch ${record.branch_id}: its stored Run does not reach its digests (${back.mismatches.join(", ")})`, "bundle_run_mismatch");
   if (record.checkpoint_hash !== null) {
-    const head = await headOf(wasm, backend);
-    if (!back.verified || head === null || head.checkpointHash !== record.checkpoint_hash || head.minute !== record.computed_until) {
+    const head = await headOf(wasm, backend, record.checkpoint_hash);
+    if (head === null || head.minute !== record.computed_until || (record.status === "completed" && head.kind !== "end")) {
       fail(`branch ${record.branch_id}: its stored Run does not end at its record's head`, "bundle_run_mismatch");
     }
   }

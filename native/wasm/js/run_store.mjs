@@ -349,7 +349,7 @@ export class StepHost {
         return this.call(() => procedure.giveRecords(JSON.stringify(listed)));
       }
       case "projects": {
-        const ids = (await records.projects()).map((project) => project.project_id);
+        const ids = await records.projectIds();
         return this.call(() => procedure.giveIds(JSON.stringify(ids)));
       }
       case "runs": {

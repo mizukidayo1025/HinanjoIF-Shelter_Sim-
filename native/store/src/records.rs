@@ -350,6 +350,19 @@ impl ProjectFiles {
         Ok(records)
     }
 
+    /// The ids of the Projects whose record can be read (their folders' names), in order: the
+    /// Projects the recovery of a start goes through (`Step::Projects`). One whose project.json is
+    /// corrupt or of another schema version is left out, so it does not stop the others'.
+    pub fn project_ids(&self) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for name in listed(self.layout.root(), true)? {
+            if name != RESERVED && is_id(&name) && self.project(&name).is_ok() {
+                ids.push(name);
+            }
+        }
+        Ok(ids)
+    }
+
     /// Removes a Project and everything in its folder.
     pub fn remove_project(&self, project: &str) -> Result<()> {
         remove_all(&self.layout.project(project)?)
@@ -481,21 +494,34 @@ impl ProjectFiles {
 
     /// Sets a branch's status and keeps the Run's status their summary (#48): the Run is `running` while any of its branches is queued or
     /// running, else `run_status`, or this branch's status. The branch's record.
+    ///
+    /// The two records are two writes, and a writer may stop between them. They are written in the
+    /// order that then leaves a branch `running` under a Run that is not, which the next start's
+    /// recovery makes `interrupted` (`recover_interrupted`), and never a Run `running` none of
+    /// whose branches is, which nothing recovers and cannot be deleted: the branch first where it
+    /// starts to compute, the Run first where it stops.
     pub fn set_branch_status(&self, project: &str, run: &str, branch: &str, status: &str, run_status: Option<&str>) -> Result<Record> {
         if !STATUSES.contains(&status) {
             return Err(Error::refused("unsupported run status"));
         }
         let mut record = Branch::of_record(&self.branch_record(project, run, branch)?)?;
         record.status = Some(status.to_owned());
-        let record = self.write_branch(project, run, &record)?;
-        self.settle_run_status(project, run, run_status.unwrap_or(status))?;
-        Ok(record)
+        if computing(Some(status)) {
+            let record = self.write_branch(project, run, &record)?;
+            self.set_run_status(project, run, "running")?;
+            return Ok(record);
+        }
+        let others = self.branches(project, run)?;
+        let busy =
+            others.iter().any(|other| other.get("branch_id").and_then(Value::as_str) != Some(branch) && computing(other.get("status").and_then(Value::as_str)));
+        self.set_run_status(project, run, if busy { "running" } else { run_status.unwrap_or(status) })?;
+        self.write_branch(project, run, &record)
     }
 
     /// Sets a Run's status to `running` while any of its branches is queued or running, else to
     /// `idle`. The Run's record.
     pub fn settle_run_status(&self, project: &str, run: &str, idle: &str) -> Result<Record> {
-        let busy = self.branches(project, run)?.iter().any(|record| matches!(record.get("status").and_then(Value::as_str), Some("queued" | "running")));
+        let busy = self.branches(project, run)?.iter().any(|record| computing(record.get("status").and_then(Value::as_str)));
         self.set_run_status(project, run, if busy { "running" } else { idle })
     }
 
@@ -576,6 +602,11 @@ impl ProjectFiles {
     pub fn branch_folder(&self, project: &str, run: &str, branch: &str) -> Result<PathBuf> {
         self.layout.branch(project, run, branch)
     }
+}
+
+/// Whether a branch of the status `status` is being computed, or waits to be.
+fn computing(status: Option<&str>) -> bool {
+    matches!(status, Some("queued" | "running"))
 }
 
 /// A JSON object of `entries`.

@@ -6,7 +6,7 @@ use std::fs;
 use serde_json::json;
 use sheltersim_store::records::{parse_record, parse_run_record, Branch, NewRun, ProjectFiles, MISSING, UNSUPPORTED};
 
-use crate::support::{engine, TempDir};
+use crate::support::{engine, store_with_run, TempDir};
 
 fn text(result: sheltersim_store::Result<impl std::fmt::Debug>) -> String {
     result.unwrap_err().to_string()
@@ -108,5 +108,36 @@ fn ids_records_and_paths_are_refused_as_python_refuses_them() {
     {
         std::os::unix::fs::symlink(dir.path().join("p"), dir.path().join("q")).unwrap();
         assert_eq!(text(files.project("q")), "artifact path cannot follow symlinks");
+    }
+}
+
+/// A Project whose project.json cannot be read (corrupt, or of another schema version) does not
+/// stop the recovery of a start: it is left as it is, and the other Projects' branches left
+/// `running` become `interrupted` (#649).
+#[test]
+fn recovery_leaves_a_project_whose_record_cannot_be_read_and_goes_through_the_others() {
+    let dir = TempDir::new("records-recover-unreadable");
+    let files = store_with_run(dir.path(), None);
+    let running = Branch { branch_id: "main".to_owned(), status: Some("running".to_owned()), ..Branch::default() };
+    let newer = b"{\"project_id\":\"newer\",\"schema_version\":2}\n";
+    for (name, record) in [("broken", &b"{"[..]), ("newer", &newer[..])] {
+        files.write_branch("p", "r", &running).unwrap();
+        files.set_run_status("p", "r", "running").unwrap();
+        // The unreadable Project holds a Run with a branch left running too.
+        let (run, branch) = ("runs/r/run.json", "runs/r/branches/main/branch.json");
+        let left = fs::read(dir.path().join("p").join(branch)).unwrap();
+        let unreadable = dir.path().join(name);
+        fs::create_dir_all(unreadable.join(branch).parent().unwrap()).unwrap();
+        fs::write(unreadable.join("project.json"), record).unwrap();
+        fs::write(unreadable.join(run), fs::read(dir.path().join("p").join(run)).unwrap()).unwrap();
+        fs::write(unreadable.join(branch), &left).unwrap();
+
+        assert_eq!(files.project_ids().unwrap(), ["p"], "{name}");
+        let recovered = files.recover_interrupted().map_err(|error| error.to_string());
+        assert_eq!(recovered, Ok(vec![("p".to_owned(), "r".to_owned(), "main".to_owned())]), "{name}");
+        assert_eq!(files.branch_record("p", "r", "main").unwrap()["status"], "interrupted", "{name}");
+        assert_eq!(files.run_record("p", "r").unwrap()["status"], "interrupted", "{name}");
+        assert_eq!(fs::read(unreadable.join(branch)).unwrap(), left, "{name}");
+        fs::remove_dir_all(&unreadable).unwrap();
     }
 }

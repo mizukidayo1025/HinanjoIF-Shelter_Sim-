@@ -79,6 +79,27 @@ pub fn engine() -> Value {
     serde_json::to_value(engine_signatures()).unwrap()
 }
 
+/// A store at `root` with the Project `p`, its Scenario `s` (one day) and the Run `r` of it, which
+/// has no branch yet.
+pub fn store_with_run(root: &Path, limit: Option<u64>) -> ProjectFiles {
+    let files = ProjectFiles::new(root, limit).unwrap();
+    files.create_project("p").unwrap();
+    let scenario = br#"{"duration_minutes":1440,"id":"s","seed":1}"#;
+    files.save_scenario("p", scenario, &sha256_hex(scenario)).unwrap();
+    let engine = engine();
+    let run = NewRun {
+        run_id: "r",
+        scenario_id: "s",
+        scenario_version: 1,
+        seed: 1,
+        model_versions: &engine,
+        evidence: br#"{"schema_version":1}"#,
+        created_at: "2026-11-15T01:30:00Z",
+    };
+    files.create_run("p", &run).unwrap();
+    files
+}
+
 /// The folders of the browser's six stored Runs, as `node_stored_runs.mjs` names them, made again
 /// in `root` through the store.
 pub struct Made {

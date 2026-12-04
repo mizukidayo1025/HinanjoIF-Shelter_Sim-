@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyInt};
 use serde_json::Value;
 use sheltersim_core::run_store::RecordKind;
 use sheltersim_store::compute::{self, ForkRequest};
@@ -221,9 +221,10 @@ impl ProjectFiles {
         Ok(self.inner.scenarios(project).or_store()?.iter().map(|(record, text)| (record_text(record), PyBytes::new(py, text))).collect())
     }
 
-    /// Creates a Run of a saved Scenario revision, queued (`model_versions`: a JSON object of
-    /// strings; `evidence`: the JSON bytes of `evidence_context`; `created_at`: the caller's
-    /// clock, UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`).
+    /// Creates a Run of a saved Scenario revision, queued (`seed`: the Scenario's seed, an int
+    /// of any size; `model_versions`: a JSON object of strings; `evidence`: the JSON bytes of
+    /// `evidence_context`; `created_at`: the caller's clock, UTC to the second,
+    /// `YYYY-MM-DDTHH:MM:SSZ`).
     // Kept (#493): a method of the Python class, whose arguments are the Python call's (with their
     // keyword defaults); the store's own call takes them as a struct.
     #[allow(clippy::too_many_arguments)]
@@ -233,11 +234,13 @@ impl ProjectFiles {
         run_id: &str,
         scenario_id: &str,
         scenario_version: i64,
-        seed: i64,
+        seed: &Bound<'_, PyInt>,
         model_versions: &str,
         evidence: &[u8],
         created_at: &str,
     ) -> PyResult<String> {
+        // The seed as its text (`str(seed)`): an int past 64 bits too (#698, #699).
+        let seed = seed.str()?.to_cow()?.parse().map_err(|_| Refused::new_err("invalid seed"))?;
         let model_versions = json_of(model_versions)?;
         let run = NewRun { run_id, scenario_id, scenario_version, seed, model_versions: &model_versions, evidence, created_at };
         Ok(record_text(&self.inner.create_run(project, &run).or_store()?))

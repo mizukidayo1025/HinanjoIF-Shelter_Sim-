@@ -15,7 +15,12 @@ from pydantic import Field, model_validator
 
 from sheltersim import native
 from sheltersim.contracts.extensions import ExtensionModel, Identifier
-from sheltersim.contracts.policies import model_catalog, selected_models
+from sheltersim.contracts.policies import (
+    CORE_MODEL_SUITES,
+    LIFE_STATE_PSYCHOLOGY_MODELS,
+    model_catalog,
+    selected_models,
+)
 from sheltersim.experiments.scenario import (
     RESOURCE_SERVICE_POLICY_ID,
     PsychologyModelConfig,
@@ -250,7 +255,9 @@ def parameter_catalog(scenario: ScenarioSpec) -> list[dict[str, Any]]:
                     STAFF_DYNAMICS_POLICY_VERSION: "staff_dynamics",
                     SHIFT_STAFF_DYNAMICS_POLICY_VERSION: "staff_dynamics",
                 }[model_id]
-                source_id = scenario.model_configs[section]["source_id"]
+                # A section without its own source keeps the model's assumption, as the config's
+                # defaults do (#731).
+                source_id = scenario.model_configs[section].get("source_id", source_id)
             if path == "staff.support_fairness_minutes":
                 row_upper = scenario.model_configs.get("staff", {}).get(
                     "unresolved_after_minutes", 90
@@ -438,24 +445,40 @@ def _variant_scenario(base: ScenarioSpec, variant: EvaluationVariant, seed: int)
     document["seed"] = seed
     configs = document["model_configs"]
     if variant.policies:
+        catalog = model_catalog()
         selectors = configs.setdefault("policy_registry", {"schema_version": 1})
         if "suite_id" in selectors:
             # A sensitivity variant changes one or more selectors explicitly,
-            # so it becomes a schema-2 custom set rather than a suite member.
-            selectors.pop("suite_id")
+            # so it becomes a schema-2 custom set rather than a suite member: every other
+            # member stays selected by name (#730).
             selectors["schema_version"] = 2
+            members = CORE_MODEL_SUITES[selectors.pop("suite_id")]
+            for domain, model_id in members.items():
+                selectors.setdefault(domain, model_id)
         selectors.update(variant.policies)
         if "behavior" in variant.policies:
-            if (
-                variant.policies["behavior"] not in model_catalog()
-                or model_catalog()[variant.policies["behavior"]]["domain"] != "behavior"
-            ):
+            behavior_model = variant.policies["behavior"]
+            if behavior_model not in catalog or catalog[behavior_model]["domain"] != "behavior":
                 raise ValueError("uninstalled behavior model in evaluation variant")
-            configs.setdefault("behavior", {})["policy"] = variant.policies["behavior"]
-            configs["behavior"]["source_id"] = model_catalog()[variant.policies["behavior"]][
+            behavior = configs.setdefault("behavior", {})
+            behavior["policy"] = behavior_model
+            behavior["source_id"] = catalog[behavior_model]["assumption_source_id"]
+            # The v2 sleep-debt weight leaves with the model that reads it (#730), as in
+            # ScenarioSpec.with_behavior_policy_variant.
+            if "behavior.sleep_debt_utility_weight" not in catalog[behavior_model].get(
+                "parameters", {}
+            ):
+                behavior.pop("sleep_debt_utility_weight", None)
+        social_model = variant.policies.get("social")
+        if social_model in catalog and isinstance(configs.get("social_propagation"), dict):
+            # The social config names the selected social model's assumption (#730).
+            configs["social_propagation"]["source_id"] = catalog[social_model][
                 "assumption_source_id"
             ]
-    if variant.policies.get("psychology") in {"causal-stress-v1", "bounded-stress-v1"}:
+    psychology = variant.policies.get("psychology")
+    if psychology is not None and psychology not in LIFE_STATE_PSYCHOLOGY_MODELS:
+        # The affect, body dynamics and care outcome models read the life state only a
+        # life-state psychology model holds (#730).
         configs.pop("body_dynamics", None)
         registry = configs.get("policy_registry", {})
         for dependent_domain in ("body_dynamics", "care_outcome", "affect"):
@@ -562,21 +585,40 @@ def evaluate_models(
     and seed is a Run of the Project (`<variant>-seed-<seed>`, its Scenario a revision there),
     computed offline to the end; its metrics are its last KPI row (experiments/project_runs.py).
     A Run that is there already is refused: prior results are immutable."""
-    from sheltersim.experiments.project_runs import compute_run, final_kpis, metrics_of
+    import sheltersim_native
+
+    from sheltersim.experiments.project_runs import (
+        KPI_METRICS,
+        compute_run,
+        final_kpis,
+        metrics_of,
+    )
+    from sheltersim.web.projects import answers
 
     initial = json.loads(base.canonical_json())
     initial.pop("seed")
     # Variants may change only registered model settings in this function.
     initial.pop("model_configs")
     input_hash = digest(initial)
-    # Every variant is checked, and every Run must be new, before any is computed.
+    # Every variant is checked, and every Run must be new, before any is computed: the metric
+    # names, the Run IDs, and the core's building of each cell's world and records, as a new Run
+    # builds them (web/stored_runs.py `start_run`), so a refused matrix leaves no Run (#733).
+    if any(metric not in KPI_METRICS for metric in plan.metrics):
+        raise ValueError("requested evaluation metric is missing")
     cells = []
     for variant in plan.variants:
         for seed in plan.seeds:
             run_id = f"{variant.id}-seed-{seed}"
+            if not answers().is_artifact_id(run_id):
+                raise ValueError("invalid artifact identifier")
             if api.files.run_file(project_id, run_id, "run.json") is not None:
                 raise ValueError(f"run {run_id} exists; prior results are immutable")
-            cells.append((variant, seed, run_id, _variant_scenario(base, variant, seed)))
+            scenario = _variant_scenario(base, variant, seed)
+            raw = scenario.canonical_json().encode()
+            sheltersim_native.initial_evidence(raw)
+            sheltersim_native.initial_model_versions(raw)
+            sheltersim_native.initial_entry(raw)
+            cells.append((variant, seed, run_id, scenario))
     rows = []
     for variant, seed, run_id, scenario in cells:
         branch = compute_run(api, project_id, run_id, scenario, offline=True)

@@ -10,8 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
+from support.paths import RESEARCH_OPERATIONAL_100_7D
 
 from sheltersim import cli
+from sheltersim.experiments.project_runs import KPI_LABELS, KPI_METRICS
 from sheltersim.experiments.scenario import ScenarioSpec
 
 
@@ -60,6 +62,8 @@ def test_runs_are_computed_inspected_compared_and_reviewed_from_the_cli(
     assert run("inspect", "--run-id", "a", "--conversations")["turns"] == []
     page = run("inspect", "--run-id", "a", "--kpis", "--start", "10", "--limit", "5")
     assert [row["minute_index"] for row in page["items"]] == [10, 11, 12, 13, 14]
+    # evaluate-models checks a plan's metrics against these names before computing (#733).
+    assert set(page["items"][0]) - KPI_LABELS <= KPI_METRICS
     assert page["anchor_hash"] == computed["branch"]["checkpoint_hash"]
     rest = run(
         "inspect", "--run-id", "a", "--kpis", "--start", "10", "--cursor", page["next_cursor"]
@@ -152,3 +156,81 @@ def test_a_scenario_with_a_seed_past_2_53_is_computed_as_a_run(
     assert computed["branch"]["status"] == "completed"
     assert computed["branch"]["computed_until"] == 30
     assert run("inspect", "--run-id", "a", "--record")["seed"] == seed
+
+
+def _evaluate_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], base: ScenarioSpec, plan: dict
+) -> tuple[list[str], str]:
+    """`evaluate-models` of one matrix that is refused: the Runs it left and its error."""
+    run = Cli(tmp_path, capsys)
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(base.canonical_json(), encoding="utf-8")
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps({"schema_version": 1, "seeds": [1], **plan}), encoding="utf-8")
+    arguments = ["--scenario", str(scenario), "--plan", str(plan_file)]
+    with pytest.raises(SystemExit):
+        cli.main(
+            ["evaluate-models", *run.project, *arguments, "--output", str(tmp_path / "e.json")]
+        )
+    projects = tmp_path / "projects"
+    runs = sorted(str(path.parent.name) for path in projects.rglob("run.json"))
+    return runs, capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("plan", "error"),
+    [
+        (
+            {"variants": [{"id": "base"}, {"id": "other"}], "metrics": ["stress_meen"]},
+            "requested evaluation metric is missing",
+        ),
+        (
+            {"variants": [{"id": "base"}, {"id": "v" * 60}], "metrics": ["stress_mean"]},
+            "invalid artifact identifier",
+        ),
+    ],
+)
+def test_a_matrix_with_an_unknown_metric_or_run_id_is_refused_before_any_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], small_benchmark_scenario, plan, error
+) -> None:
+    """The metrics and the Run IDs of every cell are checked before the first Run is computed,
+    so the corrected matrix can be computed (#733)."""
+    runs, err = _evaluate_once(tmp_path, capsys, small_benchmark_scenario(30), plan)
+
+    assert error in err
+    assert runs == []
+
+
+@pytest.mark.parametrize(
+    ("parameters", "error"),
+    [
+        (
+            {"staff_operations.task_duration_minutes.cleaning": 15},
+            "staff_operations task durations must define every registered task",
+        ),
+        (
+            {"social_propagation.family_channel_strength": 5},
+            "family_channel_strength must be finite and between 0 and 1",
+        ),
+    ],
+)
+def test_a_variant_the_core_refuses_is_refused_before_any_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], parameters, error
+) -> None:
+    """The core builds the minute-0 world of every cell before the first Run is computed
+    (#733): a variant it refuses leaves no Run of the variants before it."""
+    document = json.loads(ScenarioSpec.load(RESEARCH_OPERATIONAL_100_7D).canonical_json())
+    document["duration_minutes"] = 30
+    document["scheduled_events"] = [
+        event for event in document["scheduled_events"] if event["due_minute"] < 30
+    ]
+    base = ScenarioSpec.model_validate(document)
+    plan = {
+        "variants": [{"id": "base"}, {"id": "changed", "parameters": parameters}],
+        "metrics": ["stress_mean"],
+    }
+
+    runs, err = _evaluate_once(tmp_path, capsys, base, plan)
+
+    assert error in err
+    assert runs == []

@@ -40,6 +40,8 @@ p_{accept}=\operatorname{clip}_{[0,0.95]}\{p_b+2\eta_t(T_i-0.5)+2\eta_s(R_m-0.5)
 
 Traceには対象Agent、event minute、message ID、rumor origin event ID、beliefを最後に更新したevent ID、情報source ID、pressure、心理への不確実性経由の寄与を記録します。event-level correctionの状態差分は既存body/social historyにもevent IDとdeltaとして残ります。
 
+人が退所する（`depart_evacuees`）と、その人が始めた主張を `messages` と全員の信念から取り下げます。一時外出・移送（`temporary_exit`・`transfer`）では、取り下げずに `population_lifecycle_v1` へ移し、戻ったときに戻します。どちらでも、その人のスタッフへの問い合わせ記録（`support_requests`）を消し、残る人の問い合わせ記録からその人が始めた主張を抜き、主張が残らなくなった記録も消します。`counters.support_requests` は残った記録の数です。戻ったときに問い合わせ記録は戻しません（#668、#669、#670）。
+
 ## 内部検証と限界
 
 集計では現在の誤信念Agent数・Agent-message数、過去に誤信念を保持したAgent数、訂正曝露/受容者数、現在/過去の忘却者数を分けます。忘却後に残る数値的なbelief_strengthは履歴として保持されますが、現在の誤信念には数えません。

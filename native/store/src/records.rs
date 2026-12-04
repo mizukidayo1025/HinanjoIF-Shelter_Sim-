@@ -26,7 +26,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use sheltersim_core::answers::records::{is_created_at, record_of, run_record_of};
 use sheltersim_core::checkpoint::sha256_hex;
 
@@ -136,7 +136,10 @@ pub struct NewRun<'a> {
     pub run_id: &'a str,
     pub scenario_id: &'a str,
     pub scenario_version: i64,
-    pub seed: i64,
+    /// The Scenario's seed: an int from 0 of any size, as the Scenario holds it (`ScenarioSpec`'s
+    /// `seed`; the core reads it as its text, `world::Seed`). The browser's records hold one only
+    /// up to 2^53 - 1, the ints a JavaScript number keeps exactly.
+    pub seed: Number,
     /// The model versions (`sheltersim_core::initial::model_versions`): a JSON object of strings.
     pub model_versions: &'a Value,
     /// The JSON bytes of the Run's evidence (`sheltersim_core::initial::evidence`).
@@ -146,6 +149,12 @@ pub struct NewRun<'a> {
 }
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
+
+/// Whether `seed` is an int from 0, of any size: its text only digits (not `-1`, `1.0` or `1e3`).
+fn is_seed(seed: &Number) -> bool {
+    let text = seed.to_string();
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
 
 fn is_hash(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -412,7 +421,7 @@ impl ProjectFiles {
             return Err(Error::refused("invalid scenario revision"));
         }
         let scenario = self.read_record(&self.layout.scenario(project, run.scenario_id)?.join(format!("v{}.json", run.scenario_version)))?;
-        if !(0..=MAX_SAFE).contains(&run.seed) {
+        if !is_seed(&run.seed) {
             return Err(Error::refused("invalid seed"));
         }
         match run.model_versions {
@@ -441,7 +450,7 @@ impl ProjectFiles {
             ("scenario_version", run.scenario_version.into()),
             ("scenario_hash", scenario.get("scenario_hash").cloned().unwrap_or(Value::Null)),
             ("run_id", run.run_id.into()),
-            ("seed", run.seed.into()),
+            ("seed", Value::Number(run.seed.clone())),
             ("model_versions", run.model_versions.clone()),
             ("status", "queued".into()),
             ("archived", false.into()),

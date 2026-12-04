@@ -306,8 +306,11 @@ fn facilities(rows: &Entities) -> Result<Vec<(Arc<str>, V)>> {
         if working > capacity {
             return Err(Error::Value("working_units cannot exceed facility capacity".to_owned()));
         }
-        if occupancy > working {
-            return Err(Error::Value("active_occupancy cannot exceed working_units".to_owned()));
+        // An outage can take units out of service while their users finish (#188, #631): the people
+        // still in the facility are counted against its capacity, as the world's check counts them
+        // (`validate::entities`), not against the units that work.
+        if occupancy > capacity {
+            return Err(Error::Value("active_occupancy cannot exceed facility capacity".to_owned()));
         }
         if !stable_id(&facility.id) || !stable_id(&facility.kind) || !stable_id(&facility.zone_id) {
             return Err(Error::Value(format!("scenario summary: facility {id} has an ID, kind or zone that is not a stable ID")));

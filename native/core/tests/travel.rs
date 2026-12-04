@@ -463,6 +463,38 @@ fn kit_text<'a>(row: &'a EventRow, name: &str) -> Option<&'a str> {
     }
 }
 
+/// #665: `select` records capacity waits in a canonical order, not the order of the facility
+/// table, so a run restored from a saved point records the same `zone_edge_capacity_wait` events
+/// in the same order as an uninterrupted run.
+#[test]
+fn capacity_waits_from_select_are_ordered_independently_of_facility_table_order() {
+    let build = |order: [&str; 2]| {
+        let world = world();
+        {
+            let mut rows = world.entities.try_borrow_mut().unwrap();
+            rows.facilities.remove_row("f1");
+            for id in order {
+                let zone = if id == "f1" { "z1" } else { "z2" };
+                put(&mut rows.facilities, id, facility(id, "toilet", zone));
+            }
+        }
+        let mut capacities = RouteCapacities { any: true, ..RouteCapacities::default() };
+        capacities.by_edge.insert(text("e1"), Capacity::Max(1));
+        let graph = graph(&world, capacities);
+        let (geo, section) = (no_plan(), movement(&V::Map(IndexMap::new())));
+        let routing = Routing { graph: &graph, geo: Some(&geo), movement: &section, staff: &Held::Absent };
+        schedule(&world, trip_event("ev1", 3, 50, "a2", &["e1"]));
+        let knows: Kept<bool> = Ok(Arc::new(false));
+        let mut waits = Vec::new();
+        travel::select(&world, &routing, &knows, "a1", None, &mut waits).unwrap();
+        waits
+    };
+    let inserted = build(["f1", "f2"]);
+    let reversed = build(["f2", "f1"]);
+    assert_eq!(inserted.len(), 2);
+    assert_eq!(inserted, reversed);
+}
+
 // ---- The choice of a facility --------------------------------------------------------------------
 
 #[test]

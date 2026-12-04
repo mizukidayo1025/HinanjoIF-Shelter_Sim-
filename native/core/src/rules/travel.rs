@@ -339,7 +339,7 @@ pub struct Routing<'a> {
 }
 
 /// A route's capacity wait, not recorded yet: a rule plans its route before it writes anything.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CapacityWait {
     pub agent_id: Arc<str>,
     pub origin: Arc<str>,
@@ -1025,6 +1025,10 @@ pub fn select(
         return Ok(Selected::NoFacility);
     }
     let mut best: Option<(i64, i64, Arc<str>, Route)> = None;
+    // Capacity waits are recorded in a canonical order, not the order of the facility table, so a
+    // run restored from a saved point records the same `zone_edge_capacity_wait` events in the
+    // same order as an uninterrupted run (#665).
+    let waits_start = waits.len();
     for candidate in &known {
         let Some(route) = route_for(world, routing, &agent_zone, &candidate.zone, agent_id, waits)? else {
             continue;
@@ -1035,6 +1039,7 @@ pub fn select(
             best = Some((candidate.load, route.minutes, candidate.id.clone(), route));
         }
     }
+    waits[waits_start..].sort();
     match best {
         Some((.., id, route)) => Ok(Selected::Found(id, route)),
         None => Ok(Selected::NoRoute(

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from support.isolation import _isolate
+from support.llm import fake_anthropic
 from support.llm_relay import relay_requests, router_request
 
 from sheltersim.experiments.scenario import ScenarioSpec
@@ -62,8 +63,7 @@ def report_api(tmp_path_factory, generated_previews, add_toilets_program, saved_
 
 
 def install(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
-    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "record")
-    monkeypatch.setattr("sheltersim.llm.provider.AnthropicProvider", lambda _key: provider)
+    fake_anthropic(monkeypatch, provider)
 
 
 def export(

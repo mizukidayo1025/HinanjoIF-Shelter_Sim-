@@ -138,12 +138,9 @@ def _working_units(scenario: ScenarioSpec, facility: Any) -> int:
     units = facility.working_units if facility.working_units is not None else facility.capacity
     geometry = scenario.model_configs.get("facility_geometry")
     # With a floor plan each facility has one surveyed service point, which serves one
-    # person at a time whatever its capacity (see physical_service_capacity).
-    if (
-        "movement_model" in scenario.model_configs
-        and isinstance(geometry, dict)
-        and facility.id in geometry.get("facility_points", {})
-    ):
+    # person at a time whatever its capacity (the core's rules/service.rs `service_capacity`):
+    # the core places a world from `facility_geometry` alone, with or without `movement_model`.
+    if isinstance(geometry, dict) and facility.id in geometry.get("facility_points", {}):
         return min(units, 1)
     return units
 

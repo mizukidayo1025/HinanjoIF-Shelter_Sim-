@@ -760,7 +760,7 @@ fn a_cooperation_answers_an_applied_contact_a_minute_ago() {
     let mut world = world();
     let cooperation =
         answering("cooperation", &[("stress_threshold", V::Float(0.4)), ("relationship", string("same_group")), ("action", string("offer_mutual_support"))]);
-    let found = |record: Option<Logged>| SocialInputs { trigger: Some((text("ev-k1"), record)), information: None };
+    let found = |record: Option<Logged>| SocialInputs { trigger: Some((text("ev-k1"), record)), ..SocialInputs::default() };
     // Not looked up: the glue's bug, not the rule's text.
     assert!(matches!(apply(&mut world, &cooperation, &SocialInputs::default()), Err(Error::Runtime(_))));
     assert_eq!(apply(&mut world, &cooperation, &found(None)), Ok(Some((Outcome::Failed, "cooperation does not match an applied local contact"))));
@@ -774,6 +774,36 @@ fn a_cooperation_answers_an_applied_contact_a_minute_ago() {
     }
 }
 
+/// The contact a cooperation or an information reaction answers is the one applied the social
+/// events' delay ago, which is the Run's limit (`Inputs::event_delay_minutes`): with a delay of 2
+/// minutes, the contact of 2 minutes ago and not the one of a minute ago (#645).
+#[test]
+fn a_typed_interaction_answers_the_contact_of_the_social_events_delay_ago() {
+    let cooperation =
+        answering("cooperation", &[("stress_threshold", V::Float(0.4)), ("relationship", string("same_group")), ("action", string("offer_mutual_support"))]);
+    let found = |minute: i64| SocialInputs {
+        trigger: Some((text("ev-k1"), Some(contact_record("a1", "a2", minute)))),
+        event_delay_minutes: 2,
+        ..SocialInputs::default()
+    };
+    assert_eq!(apply(&mut world(), &cooperation, &found(9)), Ok(Some((Outcome::Failed, "cooperation does not match an applied local contact"))));
+    assert_eq!(apply(&mut world(), &cooperation, &found(8)), Ok(None));
+    // An information reaction, of a rumor its actor has heard.
+    let mut world = world();
+    let (config, selection) = (config(true), selection(PLAIN));
+    on(&mut world, |cell| info::rumor(cell, &mut TestHost::default(), &inputs(&config, &Held::Held, &selection), &rumor_event("ev-r1", "m1", "false", "a1")))
+        .unwrap();
+    let reaction = answering("information_reaction", &[("message_id", string("m1")), ("action", string("seek_claim_verification"))]);
+    let kept: Kept<InformationSpread> = Ok(Arc::new(config.clone()));
+    let found = |minute: i64| SocialInputs {
+        trigger: Some((text("ev-k1"), Some(contact_record("a2", "a1", minute)))),
+        information: Some((kept.clone(), Held::Held)),
+        event_delay_minutes: 2,
+    };
+    assert_eq!(apply(&mut world, &reaction, &found(9)), Ok(Some((Outcome::Failed, "information reaction does not match an applied contact"))));
+    assert_eq!(apply(&mut world, &reaction, &found(8)), Ok(None));
+}
+
 #[test]
 fn an_information_reaction_raises_the_query_pressure() {
     let mut world = world();
@@ -783,7 +813,11 @@ fn an_information_reaction_raises_the_query_pressure() {
     written(&mut world);
     let reaction = answering("information_reaction", &[("message_id", string("m1")), ("action", string("seek_claim_verification"))]);
     let kept: Kept<InformationSpread> = Ok(Arc::new(config.clone()));
-    let inputs = |held: Held| SocialInputs { trigger: Some((text("ev-k1"), Some(contact_record("a2", "a1", 9)))), information: Some((kept.clone(), held)) };
+    let inputs = |held: Held| SocialInputs {
+        trigger: Some((text("ev-k1"), Some(contact_record("a2", "a1", 9)))),
+        information: Some((kept.clone(), held)),
+        ..SocialInputs::default()
+    };
     assert_eq!(apply(&mut world, &reaction, &inputs(Held::Absent)), Ok(Some((Outcome::Suppressed, "information state is no longer enabled"))));
     assert_eq!(apply(&mut world, &reaction, &inputs(Held::Held)), Ok(None));
     assert_eq!(written(&mut world), vec![NAME.to_owned()]);

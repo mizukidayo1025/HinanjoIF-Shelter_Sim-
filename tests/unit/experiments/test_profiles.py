@@ -171,3 +171,13 @@ def test_profile_preview_and_save_include_every_agent_and_manifest(tmp_path: Pat
     assert preview["manifest"]["generator"] == "counter-rng-profile-generator-v1"
     assert preview["manifest"]["template"]["template_id"] == "synthetic-balanced-v1"
     assert output.read_text(encoding="utf-8").endswith("\n")
+
+
+@pytest.mark.parametrize(
+    "document",
+    [[], {"schema_version": 2}, {"schema_version": 2, "manifest": {}, "profiles": {}}],
+)
+def test_malformed_profile_artifact_is_a_value_error(document: object) -> None:
+    """`profiles-preview` reports these as errors, not tracebacks (#743)."""
+    with pytest.raises(ValueError):
+        GeneratedProfileSet.from_json(json.dumps(document))

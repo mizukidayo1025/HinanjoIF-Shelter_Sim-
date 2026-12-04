@@ -50,8 +50,19 @@ const DISASTER_TERMS: [(&str, &[&str]); 8] = [
     ("heavy_snow", &["大雪", "豪雪"]),
     ("heatwave", &["猛暑", "熱波"]),
 ];
-const SEASONS: [(&str, &[&str]); 4] =
-    [("spring", &["春", "spring"]), ("summer", &["夏", "summer"]), ("autumn", &["秋", "autumn", "fall"]), ("winter", &["冬", "winter"])];
+/// `_PREFECTURES`: the prefectures a municipality's name starts with (#694).
+#[rustfmt::skip]
+const PREFECTURES: [&str; 47] = [
+    "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県", "茨城県", "栃木県", "群馬県", "埼玉県", "千葉県",
+    "東京都", "神奈川県", "新潟県", "富山県", "石川県", "福井県", "山梨県", "長野県", "岐阜県", "静岡県", "愛知県", "三重県",
+    "滋賀県", "京都府", "大阪府", "兵庫県", "奈良県", "和歌山県", "鳥取県", "島根県", "岡山県", "広島県", "山口県", "徳島県",
+    "香川県", "愛媛県", "高知県", "福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県",
+];
+/// `_SEASON_TERMS`: a season's kanji, read on its own, and its English words (#696).
+const SEASONS: [(&str, char, &[&str]); 4] =
+    [("spring", '春', &["spring"]), ("summer", '夏', &["summer"]), ("autumn", '秋', &["autumn", "fall"]), ("winter", '冬', &["winter"])];
+/// `_ACCESSIBLE_TOILET`: the words of an accessible toilet (#695).
+const ACCESSIBLE_TOILET: [&str; 5] = ["車いす", "車椅子", "バリアフリー", "多目的", "多機能"];
 const CONDITIONS: [(&str, &[&str]); 4] = [
     ("ペット", &["ペット", "pet"]),
     ("授乳・乳幼児", &["授乳", "乳幼児", "infant"]),
@@ -257,14 +268,16 @@ fn municipality(text: &Text) -> Option<String> {
     let kana_kanji = |char: char| matches!(char, '一'..='龥' | 'ぁ'..='ん' | 'ァ'..='ヴ' | 'ー');
     let with_digits = |char: char| kana_kanji(char) || char.is_ascii_digit();
     let ends = |char: Option<char>| char.is_some_and(|char| matches!(char, '市' | '区' | '町' | '村'));
-    // (?:北海道|東京都|京都府|大阪府|[一-龥ぁ-んァ-ヴー]{2,4}県)(?:[一-龥ぁ-んァ-ヴー0-9]+(?:市|区|町|村))?
+    // (?:<_PREFECTURES>)(?:[一-龥ぁ-んァ-ヴー0-9]+?(?:市|区|町|村)(?:[一-龥ァ-ヴー0-9]*(?:市|区|町|村))?)?:
+    // the first municipality after the prefecture, then the last 市区町村 of the run of kanji,
+    // katakana and digits right after it (a ward, as 大阪市北区; #694).
     let region = text.search(|start| {
-        let prefecture = text.any_of(start, &["北海道", "東京都", "京都府", "大阪府"], false).or_else(|| {
-            let longest = text.run(start, kana_kanji).min(start + 4);
-            (start + 2..=longest).rev().find(|end| text.at(*end) == Some('県')).map(|end| end + 1)
-        })?;
+        let prefecture = text.any_of(start, &PREFECTURES, false)?;
         let run = text.run(prefecture, with_digits);
-        let city = (prefecture + 1..run).rev().find(|end| ends(text.at(*end))).map(|end| end + 1);
+        let city = (prefecture + 1..run).find(|end| ends(text.at(*end))).map(|first| {
+            let ward_run = text.run(first + 1, |char| with_digits(char) && !matches!(char, 'ぁ'..='ん'));
+            (first + 1..ward_run).rev().find(|end| ends(text.at(*end))).unwrap_or(first) + 1
+        });
         Some(text.slice(start, city.unwrap_or(prefecture)))
     });
     if region.is_some() {
@@ -330,8 +343,8 @@ fn explicit_fields(text: &Text, folded: &str) -> Result<Values, Refusal> {
     insert_staff(text, &mut values);
     insert_initial_resources(text, &mut values)?;
     insert_seed(text, &mut values);
-    if let Some((season, _)) = SEASONS.iter().find(|(_, terms)| terms.iter().any(|term| folded.contains(&*casefold(term)))) {
-        values.insert("season", V::Str(Arc::from(*season)));
+    if let Some(season) = season(text) {
+        values.insert("season", V::Str(Arc::from(season)));
     }
     if let Some((disaster, _)) = DISASTER_TERMS.iter().find(|(name, terms)| folded.contains(name) || terms.iter().any(|term| folded.contains(term))) {
         values.insert("disaster", V::Str(Arc::from(*disaster)));
@@ -349,10 +362,35 @@ fn explicit_fields(text: &Text, folded: &str) -> Result<Values, Refusal> {
     Ok(values)
 }
 
-/// The number of evacuees.
+/// A season the text states (#696): `(?<![一-龥])<kanji>(?:[季期]|(?![一-龥]))`, else
+/// `\b(?:<words>)\b` with `re.IGNORECASE`, in the order of `SEASONS`.
+fn season(text: &Text) -> Option<&'static str> {
+    let kanji = |char: Option<char>| char.is_some_and(|char| matches!(char, '一'..='龥'));
+    let word = |char: Option<char>| char.is_some_and(re_word);
+    SEASONS
+        .iter()
+        .find(|(_, mark, words)| {
+            let alone = text.search(|start| {
+                let before = start.checked_sub(1).and_then(|index| text.at(index));
+                let after = text.at(start + 1);
+                (text.at(start) == Some(*mark) && !kanji(before) && (matches!(after, Some('季' | '期')) || !kanji(after))).then_some(())
+            });
+            let english = text.search(|start| {
+                let before = start.checked_sub(1).and_then(|index| text.at(index));
+                if word(before) {
+                    return None;
+                }
+                words.iter().find_map(|term| text.ci_literal(start, term).filter(|end| !word(text.at(*end))))
+            });
+            alone.is_some() || english.is_some()
+        })
+        .map(|(season, _, _)| *season)
+}
+
+/// The number of evacuees: the first count of people that is not the staff count (#695), as
+/// `re.finditer` of `<_STAFF_PATTERN>|([0-9][0-9,]*)\s*(?:人|名|people|evacuees)` finds it.
 fn insert_evacuees(text: &Text, values: &mut Values) {
-    // ([0-9][0-9,]*)\s*(?:人|名|people|evacuees)
-    let people = text.search(|start| {
+    let people = |start: usize| {
         text.number_then(
             start,
             |char| char.is_ascii_digit() || char == ',',
@@ -361,23 +399,46 @@ fn insert_evacuees(text: &Text, values: &mut Values) {
                 text.any_of(at, &["人", "名"], false).or_else(|| text.any_of(at, &["people", "evacuees"], true))
             },
         )
-    });
-    if let Some((digits, _)) = people {
-        values.insert("evacuees", int_value(&digits.replace(',', "")));
+    };
+    let mut from = 0;
+    'matches: while from <= text.chars.len() {
+        for start in from..=text.chars.len() {
+            if let Some((_, end)) = staff_at(text, start) {
+                from = end;
+                continue 'matches;
+            }
+            if let Some((digits, _)) = people(start) {
+                values.insert("evacuees", int_value(&digits.replace(',', "")));
+                return;
+            }
+        }
+        return;
     }
 }
 
 /// The duration in days, from days, else hours, else weeks.
 fn insert_duration(text: &Text, values: &mut Values) -> Result<(), Refusal> {
-    // ([0-9]+(?:\.[0-9]+)?)\s*(?:日間|日|days?|d), else hours, else weeks.
-    let unit =
-        |first: &'static str, letter: char| move |at: usize| text.literal(at, first).or_else(|| text.at(at).filter(|char| ci(*char, letter)).map(|_| at + 1));
-    let days = text.search(|start| decimal_then(text, start, unit("日", 'd')));
+    // (?<![0-9])(?<!月)([0-9]+(?:\.[0-9]+)?)\s*(?:日間|日|days?\b|d\b), else hours, else weeks: not
+    // the day of a date (`1月1日`), nor a number before another word with d, h or w (#695).
+    // The English words in the order Python tries them (`days?\b`, then `d\b`), each ending a word.
+    let unit = |first: &'static str, english: [&'static str; 3]| {
+        move |at: usize| {
+            let bounded = |end: usize| (!text.at(end).is_some_and(re_word)).then_some(end);
+            text.literal(at, first).or_else(|| english.into_iter().find_map(|word| text.ci_literal(at, word).and_then(bounded)))
+        }
+    };
+    let days = text.search(|start| {
+        let before = start.checked_sub(1).and_then(|index| text.at(index));
+        if before.is_some_and(|char| char.is_ascii_digit() || char == '月') {
+            return None;
+        }
+        decimal_then(text, start, unit("日", ["days", "day", "d"]))
+    });
     if let Some(days) = days {
         values.insert("duration_days", V::Float(float_value(&days)?));
     } else {
-        let hours = text.search(|start| decimal_then(text, start, unit("時間", 'h')));
-        let weeks = text.search(|start| decimal_then(text, start, unit("週間", 'w')));
+        let hours = text.search(|start| decimal_then(text, start, unit("時間", ["hours", "hour", "h"])));
+        let weeks = text.search(|start| decimal_then(text, start, unit("週間", ["weeks", "week", "w"])));
         if let Some(hours) = hours {
             values.insert("duration_days", V::Float(float_value(&hours)? / 24.0));
         } else if let Some(weeks) = weeks {
@@ -410,7 +471,7 @@ fn insert_area(text: &Text, values: &mut Values) -> Result<(), Refusal> {
 fn insert_accessible_toilets(text: &Text, values: &mut Values) {
     // ([0-9]+)\s*(?:基|台)\s*(?:の)?\s*(?:車いす|車椅子|バリアフリー)?\s*(?:トイレ|便所), else the
     // toilet before the count.
-    let kinds = ["車いす", "車椅子", "バリアフリー"];
+    let kinds = ACCESSIBLE_TOILET;
     let toilet = |at: usize| text.any_of(at, &["トイレ", "便所"], false);
     let counted = text.search(|start| {
         text.number_then(
@@ -420,14 +481,14 @@ fn insert_accessible_toilets(text: &Text, values: &mut Values) {
                 let mut at = text.any_of(text.spaces(end), &["基", "台"], false)?;
                 at = text.spaces(at);
                 at = text.spaces(text.literal(at, "の").unwrap_or(at));
-                at = text.spaces(text.any_of(at, &kinds, false).unwrap_or(at));
+                at = text.spaces(text.any_of(at, &kinds, false)?);
                 toilet(at)
             },
         )
     });
     let accessible = counted.or_else(|| {
         text.search(|start| {
-            let mut at = text.any_of(start, &kinds, false).unwrap_or(start);
+            let mut at = text.any_of(start, &kinds, false)?;
             at = toilet(text.spaces(at))?;
             at = text.spaces(at);
             text.number_then(at, |char| char.is_ascii_digit(), |end| text.any_of(text.spaces(end), &["基", "台"], false))
@@ -438,21 +499,29 @@ fn insert_accessible_toilets(text: &Text, values: &mut Values) {
     }
 }
 
+/// `_STAFF_PATTERN` at `start`: the count and the end of the match.
+fn staff_at(text: &Text, start: usize) -> Option<(String, usize)> {
+    // ([0-9]+)\s*(?:人|名)\s*(?:の)?\s*(?:職員|スタッフ)
+    let after = text.number_then(
+        start,
+        |char| char.is_ascii_digit(),
+        |end| {
+            let at = text.spaces(text.any_of(text.spaces(end), &["人", "名"], false)?);
+            let at = text.spaces(text.literal(at, "の").unwrap_or(at));
+            text.any_of(at, &["職員", "スタッフ"], false)
+        },
+    );
+    // |(?:職員|スタッフ)\s*[:：=]?\s*([0-9]+)\s*(?:人|名) (#695)
+    after.or_else(|| {
+        let named = text.any_of(start, &["職員", "スタッフ"], false)?;
+        let at = colon(text, named, &[':', '：', '=']);
+        text.number_then(at, |char| char.is_ascii_digit(), |end| text.any_of(text.spaces(end), &["人", "名"], false))
+    })
+}
+
 /// The number of staff.
 fn insert_staff(text: &Text, values: &mut Values) {
-    // ([0-9]+)\s*(?:人|名)\s*(?:の)?\s*(?:職員|スタッフ)
-    let staff = text.search(|start| {
-        text.number_then(
-            start,
-            |char| char.is_ascii_digit(),
-            |end| {
-                let at = text.spaces(text.any_of(text.spaces(end), &["人", "名"], false)?);
-                let at = text.spaces(text.literal(at, "の").unwrap_or(at));
-                text.any_of(at, &["職員", "スタッフ"], false)
-            },
-        )
-    });
-    if let Some((count, _)) = staff {
+    if let Some((count, _)) = text.search(|start| staff_at(text, start)) {
         values.insert("staff_count", int_value(&count));
     }
 }

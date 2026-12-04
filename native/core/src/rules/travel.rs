@@ -26,6 +26,7 @@ use indexmap::IndexMap;
 
 use crate::cell::ShardRef;
 use crate::config::movement::Movement;
+use crate::config::queues::is_not_one;
 use crate::entities::{Activity, Entities, FacilityRow, TaskRow};
 use crate::error::{Error, Result};
 use crate::events::writer::WriteResult;
@@ -918,16 +919,14 @@ struct QueueCapacities<'a>(Option<&'a IndexMap<Arc<str>, V>>);
 
 impl<'a> QueueCapacities<'a> {
     /// The config's checks of a queue's capacity (`queue_has_capacity`), in a fixed order: no
-    /// capacities where the configs have no queue config, or the config has none.
+    /// capacities where the configs have no queue config, or the config has none. The schema is
+    /// read as the config's check reads it (`config::queues`): 1 where the config has none (#742).
     fn of(configs: &'a V) -> Result<Self> {
         let Some(config) = map(configs)?.get("facility_queues") else {
             return Ok(Self(None));
         };
         let config = map(config)?;
-        let Some(schema) = config.get("schema_version") else {
-            return refuse("the queue config has no schema");
-        };
-        if kit::exact_int(schema)? != 1 {
+        if config.get("schema_version").is_some_and(is_not_one) {
             return refuse("another queue config");
         }
         let Some(capacities) = config.get("queue_capacity_by_facility") else {

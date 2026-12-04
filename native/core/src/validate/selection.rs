@@ -10,7 +10,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::catalog::{catalog, Bounds, Catalog};
-use super::py::{equal, finite, number, unhashable};
+use super::py::{equal, finite, number};
 use super::{repr, View};
 use crate::config::Selection;
 use crate::contracts::{self, Checked, Holder};
@@ -177,9 +177,7 @@ pub fn select(configs: &V) -> Result<Selection> {
 fn select_suite<'c>(catalog: &'c Catalog, selection: &IndexMap<Arc<str>, V>, schema: Option<&V>, policy: &V) -> Result<Option<&'c Vec<(Arc<str>, Arc<str>)>>> {
     let mut suite_models = None;
     if let Some(suite_id) = selection.get("suite_id").filter(|suite| !matches!(suite, V::Null)) {
-        if let Some(error) = unhashable(suite_id) {
-            return Err(error);
-        }
+        // A list or a dict is no suite's ID: the same ValueError as another unknown ID (#743).
         suite_models = match suite_id {
             V::Str(suite) => catalog.suites.get(&**suite),
             _ => None,

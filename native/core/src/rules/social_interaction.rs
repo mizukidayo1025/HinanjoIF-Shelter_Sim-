@@ -22,6 +22,7 @@ use crate::entities::{AgentRow, RequestStatus};
 use crate::error::{Error, Outcome, Result};
 use crate::events::{EventKind, EventRow, EventStatus};
 use crate::host::Host;
+use crate::llm::SocialLimits;
 use crate::mathx::{py_max, py_min};
 use crate::rules::common_operations::Logged;
 use crate::rules::information_events::OTHER_DOCUMENT;
@@ -46,7 +47,6 @@ const MAX_DURATION_MINUTES: i64 = 1440;
 pub type Said = Option<(Outcome, &'static str)>;
 
 /// What the rare types read outside the world and the event, gathered before the world is borrowed.
-#[derive(Default)]
 pub struct Inputs {
     /// `event_log.find(trigger_event_id)` of a cooperation or an information reaction whose trigger
     /// is a str: the ID, and the record if there is one.
@@ -55,6 +55,16 @@ pub struct Inputs {
     /// configs' stamp, and whether `model_state` holds the namespace (`Absent` stands for any value
     /// that is not a dict too).
     pub information: Option<(Kept<InformationSpread>, Held)>,
+    /// The minutes between a contact and the cooperation or the information reaction that answers
+    /// it: the social policy's `event_delay_minutes` (`Host::social_limits`), with which
+    /// `llm_runtime` scheduled the event, or the model's where the Run has no such link.
+    pub event_delay_minutes: i64,
+}
+
+impl Default for Inputs {
+    fn default() -> Self {
+        Self { trigger: None, information: None, event_delay_minutes: SocialLimits::default().event_delay_minutes }
+    }
 }
 
 impl Inputs {
@@ -66,6 +76,9 @@ impl Inputs {
         let mut inputs = Inputs::default();
         if let Some(trigger) = trigger_of(event) {
             inputs.trigger = Some((trigger.clone(), host.find_record(trigger)?));
+            if let Some(limits) = host.social_limits() {
+                inputs.event_delay_minutes = limits.event_delay_minutes;
+            }
         }
         if interaction_type(event) == Some("information_reaction") {
             let holding = kit::holding(cell, host)?;
@@ -454,7 +467,8 @@ struct Typed<'a> {
 }
 
 impl Typed<'_> {
-    /// The applied contact a minute ago that an interaction answers, from the EventLog, whose
+    /// The applied contact that an interaction answers, from the EventLog: the one realized the
+    /// social events' delay before this event is due (a minute with the model's limits), whose
     /// payload holds these people in this order of checks.
     fn contact_matches(&self, trigger: &V, people: [(&str, &str); 2]) -> Result<bool> {
         let Some(trigger) = str_of(trigger) else {
@@ -471,7 +485,7 @@ impl Typed<'_> {
         };
         if contact.status != EventStatus::Applied
             || &*contact.event.event_type != "information_contact_update"
-            || contact.realized_minute != self.event.due_minute - 1
+            || contact.realized_minute != self.event.due_minute - self.inputs.event_delay_minutes
         {
             return Ok(false);
         }

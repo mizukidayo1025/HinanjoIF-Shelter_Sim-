@@ -27,6 +27,10 @@ SYNTHETIC_STAFFING_SOURCE_ID = "ASM-SHELTER-STAFFING-HEURISTIC-V2"
 SYNTHETIC_TOILET_SOURCE_ID = "ASM-SHELTER-TOILET-HEURISTIC-V2"
 SERVICE_STATION_SOURCE_ID = "ASM-SHELTER-SERVICE-STATIONS-V1"
 STATION_STAFF_SKILLS = ("water_service", "meal_service")
+# Every zone edge of the standard plan carries a wall, and the rechecks treat a footprint
+# within 1e-8 m of a wall as intersecting it, so a generated footprint pushed back into its
+# zone stops this far inside the edge (ASM-STANDARD-SHELTER-GEOMETRY-V1).
+EQUIPMENT_FOOTPRINT_WALL_GAP_M = 0.01
 
 
 class FacilityZoneCondition(RegionModel):
@@ -1238,7 +1242,12 @@ def _validate_physical_zone_polygons(zones: tuple[PhysicalZone, ...]) -> None:
                     second_polygon, second_polygon[1:] + second_polygon[:1]
                 )
             )
-            if same_vertices or contained_vertex or crossing_edges:
+            if (
+                same_vertices
+                or contained_vertex
+                or crossing_edges
+                or _polygons_have_interior_overlap(first_polygon, second_polygon)
+            ):
                 raise ValueError(
                     f"walkable zones {first.zone_id!r} and {second.zone_id!r} overlap in area"
                 )
@@ -1268,12 +1277,13 @@ def _equipment_footprints(
         min_y = min(value.y for value in zone.polygon)
         max_y = max(value.y for value in zone.polygon)
         side = math.sqrt(item.footprint_m2)
-        if side > max_x - min_x or side > max_y - min_y:
+        gap = EQUIPMENT_FOOTPRINT_WALL_GAP_M
+        if side + 2 * gap > max_x - min_x or side + 2 * gap > max_y - min_y:
             raise ValueError(
                 f"equipment {item.facility_id!r} footprint cannot fit inside its assigned zone"
             )
-        left = min(max(point.x - side / 2, min_x), max_x - side)
-        top = min(max(point.y - side / 2, min_y), max_y - side)
+        left = min(max(point.x - side / 2, min_x + gap), max_x - gap - side)
+        top = min(max(point.y - side / 2, min_y + gap), max_y - gap - side)
         polygon = (
             Point2D(x=left, y=top),
             Point2D(x=left + side, y=top),
@@ -1283,6 +1293,11 @@ def _equipment_footprints(
         if not all(point_in_polygon(vertex, zone.polygon) for vertex in polygon):
             raise ValueError(
                 f"equipment {item.facility_id!r} footprint crosses its assigned zone boundary"
+            )
+        if not point_in_polygon(point, polygon):
+            raise ValueError(
+                f"equipment {item.facility_id!r} position is too close to its zone edge "
+                "for its footprint"
             )
         for other_id, other_left, other_top, other_right, other_bottom in rectangles:
             if (
@@ -2093,7 +2108,7 @@ def revalidate_standard_facility(
                 )
     if sleeping is not None:
         for obstacle in candidate_editable.obstacles:
-            if not _polygons_overlap(obstacle.polygon, sleeping.polygon):
+            if not _polygons_have_interior_overlap(obstacle.polygon, sleeping.polygon):
                 continue
             if not all(point_in_polygon(point, sleeping.polygon) for point in obstacle.polygon):
                 add_error(

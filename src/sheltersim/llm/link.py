@@ -75,11 +75,13 @@ def analysis_link(
     the core's port, its calls counted in the Run's usage account and its accepted replies kept
     in the Run's `tape` (`analysis-tape.json`; the intervention compiler's `compiler-tape.json`), so
     that a replay mode answers them again without a Provider. None without an API key (the
-    answers without an LLM)."""
+    answers without an LLM): in offline mode, and in record mode with no key, which the server's
+    llm-status calls off too (#697)."""
     from sheltersim.llm.accounting import StoredResponseTape, accounted_router
 
     settings = settings or LLMSettings.from_env()
-    if settings.effective_mode is LLMMode.OFFLINE:
+    mode = settings.effective_mode
+    if mode is LLMMode.OFFLINE or (mode is LLMMode.RECORD and not settings.api_key):
         return None
     stored = StoredResponseTape(store, store._path(project_id, "runs", run_id, tape))
     router = accounted_router(

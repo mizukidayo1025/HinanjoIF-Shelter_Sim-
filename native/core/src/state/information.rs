@@ -147,6 +147,18 @@ impl InformationRow {
                 .all(|records| records.iter().all(|(id, record)| **id == *record.message_id && self.messages.contains_key(&**id) && record.parses()))
     }
 
+    /// The requests to staff once a person has left (#668, #669, #670): their own requests leave,
+    /// the claims taken out with them (`withdrawn`) leave the requests of who stays, a request that
+    /// then names no claim leaves too, and the count of requests counts out what left.
+    pub fn forget_requests(&mut self, agent_id: &str, withdrawn: impl Fn(&str) -> bool) {
+        let before = self.support_requests.len();
+        self.support_requests.retain_mut(|request| {
+            request.message_ids.retain(|id| !withdrawn(id));
+            &*request.agent_id != agent_id && !request.message_ids.is_empty()
+        });
+        self.counters.support_requests -= (before - self.support_requests.len()) as i64;
+    }
+
     fn has_good_contacts(&self, agents: &HashSet<&str>, duration: i64) -> bool {
         self.contacts.len() <= agents.len().saturating_mul(MAX_CONTACTS_PER_AGENT)
             && self.contacts.iter().all(|(key, record)| {

@@ -340,6 +340,121 @@ fn an_answer_that_does_not_fit_is_the_fallback() {
     assert!(priorities["support_priorities"].as_object().unwrap().values().all(|priority| priority == 0));
 }
 
+/// The typed `social_interaction` events a Run logged, by interaction type: how many applied, and
+/// the texts of the ones that failed.
+fn typed_outcomes(run: &PlainRun) -> BTreeMap<String, (usize, Vec<String>)> {
+    run.loaded
+        .cell
+        .with(|world| {
+            let log = world.log().unwrap();
+            let mut outcomes: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+            for &index in log.positions_of_type("social_interaction") {
+                let logged = log.record(index).unwrap().unwrap();
+                let payload: Value = serde_json::from_slice(&logged.event.payload.to_json().unwrap()).unwrap();
+                let Some(kind) = payload.get("interaction_type").and_then(Value::as_str) else {
+                    continue;
+                };
+                let entry = outcomes.entry(kind.to_owned()).or_default();
+                match logged.status {
+                    EventStatus::Applied => entry.0 += 1,
+                    EventStatus::Failed => entry.1.push(logged.detail.as_deref().unwrap_or_default().to_owned()),
+                    // The people moved apart before the event was due, which a longer delay makes
+                    // likelier.
+                    EventStatus::Suppressed => {}
+                }
+            }
+            outcomes
+        })
+        .unwrap()
+}
+
+/// A typed interaction a contact set off answers that contact whatever the delay of the social
+/// events (`social.event_delay_minutes`, which the limits take when positive): with a delay of 2
+/// or 5 minutes, a cooperation applies as it does with the model's 1 minute, and none fails for
+/// its contact (#645). `information_events.rs` has the same of an information reaction's rule.
+#[test]
+fn a_typed_interaction_answers_its_contact_whatever_the_delay() {
+    for delay in [1, 2, 5] {
+        let mut run = PlainRun::of_entry(&load::entry("rumor_texts", "rumor")).unwrap();
+        let limits = format!(
+            r#"{{"social":{{"stress_threshold":0.0,"cooldown_minutes":0,"global_per_day":1000,"per_agent_per_day":1000,"event_delay_minutes":{delay}}},"priority":{{"stress_threshold":0.0,"global_per_day":1000}}}}"#
+        );
+        let (fake, _) = Fake::new();
+        run.set_llm(Box::new(fake), Limits::from_json(limits.as_bytes()).unwrap()).unwrap();
+        let ticks = (run.duration().unwrap() - run.minute().unwrap()) as u64;
+        assert_eq!(run.advance(ticks).unwrap(), ticks);
+        let outcomes = typed_outcomes(&run);
+        let (applied, failed) = outcomes.get("cooperation").cloned().unwrap_or_default();
+        assert!(applied > 0, "delay {delay}: no cooperation applied: {outcomes:?}");
+        assert!(failed.is_empty(), "delay {delay}: {applied} applied, and failed: {failed:?}");
+    }
+}
+
+/// The contact gate (`dispatch::consider_contact`) asks for a cooperation between two people of
+/// one current household (the presence ledger's `household_id`), and the cooperation the policy
+/// then considers is of that household too: two people whose profiles' groups differ and whose
+/// presence records are of one household (as a `reunite` of `population_presence` writes them) are
+/// asked about, as two of one household from the start are (#646).
+#[test]
+fn a_cooperation_is_of_the_current_household_the_contact_gate_read() {
+    use sheltersim_core::host::{Holding, Host};
+    use sheltersim_core::row::ValueRow;
+    use sheltersim_core::rules::population::PRESENCE;
+    use sheltersim_core::rules::population_lifecycle::household_of;
+
+    let (fake, asked) = Fake::new();
+    let mut run = run_of("generated");
+    run.set_llm(Box::new(fake), Limits::from_json(OPEN).unwrap()).unwrap();
+    // A002 (profile group H000002) joins A001's household H000001, as a reunite writes it.
+    run.loaded
+        .cell
+        .with(|world| {
+            let mut presence = world.row_mut::<ValueRow>(PRESENCE).unwrap();
+            let V::Map(state) = &mut presence.0 else { panic!("the presence state is not a dict") };
+            let Some(V::Map(people)) = state.get_mut("people") else { panic!("no people") };
+            let Some(V::Map(person)) = people.get_mut("A002") else { panic!("no A002") };
+            person.insert(std::sync::Arc::from("household_id"), V::Str(std::sync::Arc::from("H000001")));
+        })
+        .unwrap();
+    // What the gate reads: one household, one zone, the stress at the (open) threshold.
+    let (households, groups, zones) = run
+        .loaded
+        .cell
+        .with(|world| {
+            let holding = Holding::of_world(world).unwrap();
+            let presence = holding.held(PRESENCE, "the world holds another presence state");
+            let households = (household_of(world, &presence, "A001").unwrap(), household_of(world, &presence, "A002").unwrap());
+            let rows = world.rows().unwrap();
+            let (first, second) = (rows.agents.get("A001").unwrap(), rows.agents.get("A002").unwrap());
+            (households, (first.profile.group_id.clone(), second.profile.group_id.clone()), (first.zone_id.clone(), second.zone_id.clone()))
+        })
+        .unwrap();
+    assert_eq!(households.0.as_deref(), Some("H000001"));
+    assert_eq!(households.0, households.1, "the gate sees one household");
+    assert_ne!(groups.0, groups.1, "the profiles' groups differ");
+    assert_eq!(zones.0, zones.1);
+    // Two of one household from the start (A003, A004) are asked about.
+    run.host.consider_cooperation("A003", "A004", "contact-control").unwrap();
+    assert_eq!(asked.borrow().len(), 1, "the control pair is asked about");
+    // The reunited pair the gate passed is asked about too.
+    run.host.consider_cooperation("A001", "A002", "contact-reunited").unwrap();
+    assert_eq!(asked.borrow().len(), 2, "the reunited household the gate passed is not asked about");
+    // Two of one profile group whose presence records are of two households (a `split`) are not:
+    // the gate does not ask for them either.
+    run.loaded
+        .cell
+        .with(|world| {
+            let mut presence = world.row_mut::<ValueRow>(PRESENCE).unwrap();
+            let V::Map(state) = &mut presence.0 else { panic!("the presence state is not a dict") };
+            let Some(V::Map(people)) = state.get_mut("people") else { panic!("no people") };
+            let Some(V::Map(person)) = people.get_mut("A004") else { panic!("no A004") };
+            person.insert(std::sync::Arc::from("household_id"), V::Str(std::sync::Arc::from("H-apart")));
+        })
+        .unwrap();
+    run.host.consider_cooperation("A003", "A004", "contact-apart").unwrap();
+    assert_eq!(asked.borrow().len(), 2, "two people of two households are asked about");
+}
+
 /// A tape answers the same Run again without asking anyone (`Replay`): the same world and the same
 /// tape. A call that is not the tape's next stops the tick, and so does one past its end, unless a
 /// link goes on from there (`Replay::then`).

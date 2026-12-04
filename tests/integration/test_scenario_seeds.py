@@ -9,7 +9,9 @@ The digests were first recorded from the Python rules (87b6f10), re-recorded for
 (step 4, L11), and recorded again from the core's hashes when the gate moved to the core (#430):
 the Runs of the core gave, label by label, the core's digests of the worlds the Python path ended
 with. The population Scenario's Branches scheduled ahead are recorded at the gate's own seed
-(`SCHEDULED`), so only its other runs change with the seed here.
+(`SCHEDULED`), so only its other runs change with the seed here. The generated Scenarios that
+leave the suite in one domain were recorded again when they kept body-feedback-complete-v2's
+sleep-debt coefficients (#734).
 """
 
 from __future__ import annotations
@@ -42,29 +44,29 @@ SEEDS = (2**64 + 7, 2**63, 10**30)
 DIGESTS: dict[int, dict[str, str]] = {
     2**64 + 7: {
         "model__behavior__sleep-aware-utility-softmax-v2": "fb33ad86a299662e",
-        "model__behavior__utility-softmax-v1": "e35e2281d31084d0",
-        "model__information__hazard-information-v1": "110e87dd00c44af8",
-        "model__information__sparse-information-contact-v1": "56466f7db6575860",
-        "model__social__degroot-contact-v1": "719b9063a227fd5d",
-        "model__social_proximity__distance-sampled-proximity-v1": "367edae2324fd82e",
+        "model__behavior__utility-softmax-v1": "5c9fa54a8bdfbd3d",
+        "model__information__hazard-information-v1": "b8e3120415aaefd0",
+        "model__information__sparse-information-contact-v1": "4c257d6e399f8f2c",
+        "model__social__degroot-contact-v1": "8ab6c8f922115b3a",
+        "model__social_proximity__distance-sampled-proximity-v1": "5a271860a0b13319",
         "population": "762ad082654ed2bb",
     },
     2**63: {
         "model__behavior__sleep-aware-utility-softmax-v2": "a9ce63f32e031191",
-        "model__behavior__utility-softmax-v1": "94e24acee1ed9f37",
-        "model__information__hazard-information-v1": "cddc91b08ca1be05",
-        "model__information__sparse-information-contact-v1": "4a2f22198e9ca33d",
-        "model__social__degroot-contact-v1": "d0c58146e43a0aa7",
-        "model__social_proximity__distance-sampled-proximity-v1": "aa26e854f123e9a3",
+        "model__behavior__utility-softmax-v1": "44b59cc0c8d676a0",
+        "model__information__hazard-information-v1": "0598ddcc57fac36e",
+        "model__information__sparse-information-contact-v1": "fed1ef5df8b05f85",
+        "model__social__degroot-contact-v1": "c8274ba5a2b51e6a",
+        "model__social_proximity__distance-sampled-proximity-v1": "6ddacccfb94c0e0d",
         "population": "456a04efd3b24e01",
     },
     10**30: {
         "model__behavior__sleep-aware-utility-softmax-v2": "d2d2f13fd1d20d69",
-        "model__behavior__utility-softmax-v1": "4134246519f5b001",
-        "model__information__hazard-information-v1": "6c7e1eaceb83678f",
-        "model__information__sparse-information-contact-v1": "b5b23a9d044fdf18",
-        "model__social__degroot-contact-v1": "ae1e66e69ff3f413",
-        "model__social_proximity__distance-sampled-proximity-v1": "a4470782e85bbb77",
+        "model__behavior__utility-softmax-v1": "a7e1df2fc520080d",
+        "model__information__hazard-information-v1": "10af788e9f741874",
+        "model__information__sparse-information-contact-v1": "b8e00658466e86ee",
+        "model__social__degroot-contact-v1": "59fc70e94b4c624d",
+        "model__social_proximity__distance-sampled-proximity-v1": "10750583829e10d7",
         "population": "bea35e32d50367b4",
     },
 }

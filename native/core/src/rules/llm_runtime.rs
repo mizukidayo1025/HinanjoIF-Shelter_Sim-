@@ -38,7 +38,8 @@ use crate::host::{ErrorClass, Holding, HostFailure};
 use crate::llm::{self, check_answer, kept_text, tape_entry, Limits, LlmLink, Reply, Task, STAGE_RUNTIME};
 use crate::row::ValueRow;
 use crate::rules::information_events::OTHER_DOCUMENT;
-use crate::rules::kit::{self, Events};
+use crate::rules::kit::{self, Events, PRESENCE};
+use crate::rules::population_lifecycle::household_of;
 use crate::rules::social_dialogue::capture_context;
 use crate::state::information::{InformationRow, NAME as INFORMATION};
 use crate::value::V;
@@ -406,8 +407,9 @@ pub fn consider_complaint_response<C: WorldCell>(cell: &C, runtime: &mut Runtime
 }
 
 /// A cooperation the social policy considers after a contact (`dispatch::consider_contact`): two
-/// people of the same group in the same zone, one of whom is stressed past the limit, are a typed
-/// interaction of both.
+/// people of the same current household (`population_lifecycle::household_of`, as the contact gate
+/// reads it: the presence ledger's household, else the profile's group) in the same zone, one of
+/// whom is stressed past the limit, are a typed interaction of both.
 pub fn consider_cooperation<C: WorldCell>(cell: &C, runtime: &mut Runtime, initiator: &str, participant: &str, trigger_event_id: &str) -> Result<()> {
     let limits = runtime.limits.social;
     let checked = cell.with(|world| -> Result<Option<Candidate>> {
@@ -421,7 +423,9 @@ pub fn consider_cooperation<C: WorldCell>(cell: &C, runtime: &mut Runtime, initi
         if first.zone_id != second.zone_id {
             return Ok(None);
         }
-        if first.profile.group_id.is_none() || first.profile.group_id != second.profile.group_id {
+        let presence = Holding::of_world(world)?.held(PRESENCE, "the world holds another presence state");
+        let household = household_of(world, &presence, initiator)?;
+        if household.is_none() || household != household_of(world, &presence, participant)? {
             return Ok(None);
         }
         if crate::mathx::py_max(first.stress, second.stress) < limits.stress_threshold {

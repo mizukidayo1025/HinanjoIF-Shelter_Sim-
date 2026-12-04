@@ -285,8 +285,8 @@ CASES: dict[str, Any] = {
     "text-staff-toilets-area": {
         "text": "横浜市で地震。避難者150人、5日間。8人の職員、車いすトイレ2基、延床面積1,200m2。"
     },
-    "text-toilets-zero": {"text": "墨田区で地震。避難者30人、1日。トイレ0基。"},
-    "text-toilets-twenty": {"text": "墨田区で地震。避難者300人、2日間。20基のトイレ。"},
+    "text-toilets-zero": {"text": "墨田区で地震。避難者30人、1日。多目的トイレ0基。"},
+    "text-toilets-twenty": {"text": "墨田区で地震。避難者300人、2日間。20基の多目的トイレ。"},
     "text-water-food": {"text": "墨田区で地震。避難者50人、3日間。飲料水300L、食料600食。"},
     "text-water-only": {"text": "墨田区で地震。避難者50人、3日間。水200リットル。"},
     "text-food-only": {"text": "墨田区で地震。避難者50人、3日間。食料150食。"},

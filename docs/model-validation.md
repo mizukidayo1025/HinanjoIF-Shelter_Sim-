@@ -106,6 +106,12 @@ C は合成条件・モデル仮定です。現時点の心理/行動/社会係�
 Project の Run（`<variant>-seed-<seed>`）として画面と同じ道で計算します。
 plan は schema_version:1、seeds、variants（id/policies/parameters）、metrics。
 parameters は登録済み `psychology.stress_pressure` 等のみを受け付けます。
+policies で領域のモデルを替えると、基のsuiteは個別の指定（schema 2）に展開し、替えた領域のほかは
+基と同じモデルのままにします。替えたモデルが読まない設定は外します（行動ではv2専用の
+`behavior.sleep_debt_utility_weight`、life-stateでない心理モデルではbody_dynamics・care_outcome・affect）。
+社会モデルを替えると `social_propagation.source_id` はそのモデルの仮定の出典になります（#730）。
+計算の前に、すべての条件のmetricsの名前・RunのID・中核による0分の世界とRunの記録の作成を確かめ、
+断る条件があればRunを1つも作らずに止めます（#733）。
 全条件で初期プロフィールを固定し、各seedの乱数キーを対応させます。
 各Runの設定・モデル版・scenario hash・Branchの先頭のhash・出典を残し、先頭variantを
 基準に最終tickのKPI差（指標の記録の最後の行）を比較します。既存のRunや結果を上書きしません。

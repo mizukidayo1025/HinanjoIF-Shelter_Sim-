@@ -16,7 +16,8 @@ def check_facility_queue_config(configs: dict[str, dict[str, Any]]) -> None:
     """Raise the core's ValueError for a `facility_queues` config the selected queue model refuses.
 
     The need-weighted model is the selected one, or, with no queue selected, the one a Scenario with
-    `facility_geometry` runs; the other (strict FIFO) takes any object.
+    `facility_geometry` runs; the other (strict FIFO) takes any object whose `schema_version` and
+    queue capacities the choice of a facility reads (#742).
     """
     from sheltersim.contracts.policies import selected_models
 
@@ -29,10 +30,8 @@ def check_facility_queue_config(configs: dict[str, dict[str, Any]]) -> None:
         if selection is not None
         else "facility_geometry" in configs
     )
-    if not need_weighted:
-        return
     config = {} if config is None else config
-    if set(config) - {
+    if need_weighted and set(config) - {
         "schema_version",
         "queue_capacity_by_facility",
         "abandon_after_minutes_by_service",
@@ -42,6 +41,14 @@ def check_facility_queue_config(configs: dict[str, dict[str, Any]]) -> None:
         raise ValueError("facility_queues config must be an object")
     if config.get("schema_version", 1) != 1:
         raise ValueError("facility_queues requires schema_version 1")
+    capacities = config.get("queue_capacity_by_facility", {})
+    if not isinstance(capacities, dict) or any(
+        capacity is not None and (type(capacity) is not int or capacity < 0)
+        for capacity in capacities.values()
+    ):
+        raise ValueError("queue capacities must map facility IDs to non-negative integers or null")
+    if not need_weighted:
+        return
     limits = config.get("abandon_after_minutes_by_service", {})
     if not isinstance(limits, dict) or set(limits) - {"toilet", "water", "meal"}:
         raise ValueError("queue abandonment limits contain an unsupported service")

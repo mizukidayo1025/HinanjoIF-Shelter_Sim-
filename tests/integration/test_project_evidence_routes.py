@@ -13,6 +13,7 @@ import copy
 import json
 
 import pytest
+from support.llm import fake_anthropic
 
 from sheltersim.experiments.scenario import ScenarioSpec
 from sheltersim.storage.projects import digest
@@ -91,8 +92,7 @@ def test_the_conversation_keeps_its_turns_in_the_order_asked_even_if_the_clock_g
     api, _ = evidence_api
     branch = ["p", "runs", "r", "branches", "capacity"]
     before = len(api.get([*branch, "conversations"])["turns"])
-    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "record")
-    monkeypatch.setattr("sheltersim.llm.provider.AnthropicProvider", lambda _key: counting_provider)
+    fake_anthropic(monkeypatch, counting_provider)
     clock = iter(range(3_000_000_000_000_000_000, 0, -1_000_000_000))
     monkeypatch.setattr("time.time_ns", lambda: next(clock))
     asked = ["一つ目", "二つ目", "三つ目"]

@@ -386,6 +386,26 @@ export async function projects(tree) {
   return listed;
 }
 
+/// The ids of the Projects whose record can be read (their folders' names): the Projects the
+/// recovery of a start goes through (the core's "projects" step; the store's `project_ids`). One
+/// whose project.json is corrupt or of another schema version is left out, so it does not stop the
+/// others'.
+export async function projectIds(tree) {
+  const ids = [];
+  for (const { name, kind } of await tree.list([])) {
+    if (kind !== "directory" || name === RESERVED || !ID.test(name)) continue;
+    try {
+      const bytes = await tree.read([name, "project.json"]);
+      if (bytes === null) continue;
+      parseRecord(bytes);
+    } catch {
+      continue;
+    }
+    ids.push(name);
+  }
+  return ids;
+}
+
 /// Saves a Scenario Python approved: `scenarioBytes` its canonical JSON, whose sha256 must be
 /// `scenarioHash`. The record of the new revision (without the Scenario).
 export async function saveScenario(tree, projectId, { scenarioBytes, scenarioHash }) {
@@ -480,11 +500,14 @@ export async function setRunStatus(tree, projectId, runId, status) {
   return { ...run, status };
 }
 
+/// Whether a branch of the status `status` is being computed, or waits to be.
+const computing = (status) => status === "queued" || status === "running";
+
 /// Sets a Run's status to `running` while any of its branches is queued or running, else to
 /// `idle` (the native store's `settle_run_status`, #48): a branch computed in another tab keeps
 /// its Run running when this tab's computation of another branch ends (#636).
 export async function settleRunStatus(tree, projectId, runId, idle) {
-  const busy = (await branches(tree, projectId, runId)).some((record) => record.status === "queued" || record.status === "running");
+  const busy = (await branches(tree, projectId, runId)).some((record) => computing(record.status));
   return setRunStatus(tree, projectId, runId, busy ? "running" : idle);
 }
 
@@ -606,15 +629,26 @@ export function stepRecords(tree) {
     branchRecord: (projectId, runId, branchId) => branchRecord(tree, projectId, runId, branchId),
     branchFile: (projectId, runId, branchId, name) => tree.read([...branchPath(projectId, runId, branchId), name]),
     branches: (projectId, runId) => branches(tree, projectId, runId),
-    projects: () => projects(tree),
+    projectIds: () => projectIds(tree),
     runIds: (projectId) => runIds(tree, projectId),
     writeBranch: (projectId, runId, record) => writeBranch(tree, projectId, runId, record),
     // A branch's status, and its Run's as the summary of its branches' (the native store's
     // `set_branch_status`): running while any of them is queued or running, else this status.
+    // They are two writes, and the page may be closed between them: written in the order that then
+    // leaves a branch `running` under a Run that is not, which the next start's recovery makes
+    // `interrupted`, and never a Run `running` none of whose branches is, which nothing recovers
+    // and cannot be deleted (#650): the branch first where it starts to compute, the Run first
+    // where it stops.
     setStatus: async (projectId, runId, branchId, status) => {
       const record = await branchRecord(tree, projectId, runId, branchId);
+      if (computing(status)) {
+        await writeBranch(tree, projectId, runId, { ...record, status });
+        await setRunStatus(tree, projectId, runId, "running");
+        return;
+      }
+      const others = (await branches(tree, projectId, runId)).filter((other) => other.branch_id !== branchId);
+      await setRunStatus(tree, projectId, runId, others.some((other) => computing(other.status)) ? "running" : status);
       await writeBranch(tree, projectId, runId, { ...record, status });
-      await settleRunStatus(tree, projectId, runId, status);
     },
     setRunStatus: (projectId, runId, status) => setRunStatus(tree, projectId, runId, status),
   };

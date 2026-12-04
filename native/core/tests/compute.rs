@@ -448,6 +448,10 @@ fn a_branch_left_running_with_its_lock_free_is_interrupted() {
     let run: Value = serde_json::from_slice(&memory.records["p/r/run.json"]).unwrap();
     assert_eq!(run["status"], "interrupted");
     assert!(memory.taken.is_empty(), "a lock was kept");
+    // The Run's record is written before the branch's: a host stopped between the two leaves the
+    // branch running, which the next recovery finds, not its Run running alone (#650).
+    let writes: Vec<&str> = memory.steps.iter().map(Step::name).filter(|name| matches!(*name, "set_run_status" | "write_branch")).collect();
+    assert_eq!(writes, ["set_run_status", "write_branch"]);
 }
 
 #[test]

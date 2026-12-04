@@ -19,12 +19,9 @@ pub struct AppendFile {
 }
 
 impl AppendFile {
-    /// The file at `path`, made where it is not there, emptied first when `truncate`.
-    pub fn open(path: &Path, truncate: bool) -> io::Result<Self> {
+    /// The file at `path` as it is, made where it is not there.
+    pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
-        if truncate {
-            file.set_len(0)?;
-        }
         let len = file.metadata()?.len();
         Ok(Self { file, len })
     }
@@ -52,14 +49,16 @@ impl AppendFile {
         self.file.sync_data()
     }
 
-    /// Cuts the file to `size` bytes and flushes it (nothing where it is not longer).
-    pub fn truncate(&mut self, size: u64) -> io::Result<()> {
-        if self.len > size {
+    /// Cuts the file to `size` bytes and flushes it (nothing where it is not longer): the bytes cut
+    /// off.
+    pub fn truncate(&mut self, size: u64) -> io::Result<u64> {
+        let cut = self.len.saturating_sub(size);
+        if cut > 0 {
             self.file.set_len(size)?;
             self.file.sync_all()?;
             self.len = size;
         }
-        Ok(())
+        Ok(cut)
     }
 
     /// `length` bytes from `offset`, fewer where the file ends before.

@@ -156,7 +156,9 @@ pub enum Step {
     BranchRecord { at: Where, optional: bool },
     /// Give the records of the Run's branches (`Given::Texts`).
     Branches { project: String, run: String },
-    /// Give the ids of the store's Projects (`Given::Ids`).
+    /// Give the ids of the store's Projects whose record can be read (`Given::Ids`): one whose
+    /// record is corrupt or of another schema version is left out, so it does not stop the others'
+    /// recovery (#649).
     Projects,
     /// Give the ids of the Project's Runs (`Given::Ids`), or `Given::Failed` where they cannot be read.
     Runs { project: String },
@@ -177,7 +179,10 @@ pub enum Step {
     AppendLine(Where),
     /// Write the branch's record (`Given::Nothing`).
     WriteBranch { project: String, run: String, record: BranchRecord },
-    /// Set the branch's status and its Run's, as the host keeps them (`Given::Nothing`).
+    /// Set the branch's status and its Run's, as the host keeps them (`Given::Nothing`): the
+    /// branch's record first where the status is `queued` or `running`, the Run's first otherwise,
+    /// so a host stopped between the two leaves a branch `running` that a recovery finds, never a
+    /// Run `running` alone (#650).
     SetStatus { at: Where, status: String },
     /// Set the Run's status (`Given::Nothing`).
     SetRunStatus { project: String, run: String, status: String },
@@ -420,8 +425,8 @@ enum Phase {
     RecoverLock,
     RecoverRecord,
     RecoverJournal,
-    RecoverWritten,
     RecoverRunStatus,
+    RecoverWritten,
     RecoverUnlocked,
     // set a status
     Status,
@@ -967,13 +972,13 @@ impl Procedure {
             Phase::RecoverLock => self.on_recover_lock(given),
             Phase::RecoverRecord => self.on_recover_record(given),
             Phase::RecoverJournal => self.on_recover_journal(given),
-            Phase::RecoverWritten => {
-                Self::nothing(given)?;
-                self.phase = Phase::RecoverRunStatus;
-                let status = self.record.status.clone().expect("the status recover wrote");
-                Ok(Some(Step::SetRunStatus { project: self.at.project.clone(), run: self.at.run.clone(), status }))
-            }
             Phase::RecoverRunStatus => {
+                Self::nothing(given)?;
+                self.phase = Phase::RecoverWritten;
+                let record = std::mem::take(&mut self.record);
+                Ok(Some(self.write_branch(record)))
+            }
+            Phase::RecoverWritten => {
                 Self::nothing(given)?;
                 self.recovered.push(self.at.clone());
                 self.phase = Phase::RecoverUnlocked;
@@ -1355,19 +1360,21 @@ impl Procedure {
         Ok(Some(Step::Journal(self.at.clone())))
     }
 
-    /// `Phase::RecoverJournal`: the running branch's record is marked interrupted, or completed
-    /// where it is at its Run's end. A computation moves the record to the "end" line still
-    /// `running`, and its host sets the final status after it (the server after the report's
-    /// review): a host that ended in between left a branch with no minute left to resume (#673).
-    /// One whose journal cannot be read is interrupted.
+    /// `Phase::RecoverJournal`: the running branch is marked interrupted, or completed where it
+    /// is at its Run's end. A computation moves the record to the "end" line still `running`, and
+    /// its host sets the final status after it (the server after the report's review): a host
+    /// that ended in between left a branch with no minute left to resume (#673). One whose
+    /// journal cannot be read is interrupted. Its Run takes the status first, then its record: a
+    /// host stopped between the two leaves the branch `running`, which the next recovery finds,
+    /// and not its Run `running` alone, which none does (#650).
     fn on_recover_journal(&mut self, given: Option<Given>) -> Answer<Option<Step>> {
         let bytes = Self::text(given)?.unwrap_or_default();
         let computed = self.record.computed_until.unwrap_or(self.record.fork_minute);
         let ended = Journal::parse(&bytes).and_then(|journal| journal.duration()).is_ok_and(|duration| computed >= duration);
         let status = if ended { "completed" } else { INTERRUPTED };
         self.record.status = Some(status.to_owned());
-        self.phase = Phase::RecoverWritten;
-        Ok(Some(self.write_branch(self.record.clone())))
+        self.phase = Phase::RecoverRunStatus;
+        Ok(Some(Step::SetRunStatus { project: self.at.project.clone(), run: self.at.run.clone(), status: status.to_owned() }))
     }
 
     /// `Phase::Acting`: the queued acts are done one at a time, then `then` comes.

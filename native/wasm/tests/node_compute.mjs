@@ -305,8 +305,14 @@ let stoppedAt;
   lockSet.dropAll();
   halted = false;
   browser = new api.BrowserApi({ wasm, tree, branchLock: lockSet.branchLock, chunkTicks, pause });
+  // Projects whose project.json cannot be read (corrupt, of another schema version) are left as
+  // they are and do not stop the recovery of the others (#649).
+  await tree.write(["broken", "project.json"], encoder.encode("{"));
+  await tree.write(["newer", "project.json"], encoder.encode('{"project_id":"newer","schema_version":2}\n'));
   const recovered = await compute.recoverInterrupted({ wasm, tree, branchLock: lockSet.branchLock });
   check(recovered.join() === `${PROJECT}/${RUN}/main`, `recovered: ${recovered}`);
+  await tree.remove(["broken"]);
+  await tree.remove(["newer"]);
   const run = JSON.parse((await get("")).body);
   const [main] = run.branches;
   check(run.status === "interrupted" && main.status === "interrupted" && main.computed_until === stoppedAt, `after the page closed: ${run.status} ${JSON.stringify(main)}`);
@@ -323,6 +329,42 @@ let stoppedAt;
   check(ended.status === "completed" && ended.branches[0].status === "completed" && ended.branches[0].computed_until === DURATION, `at the end: ${ended.status} ${JSON.stringify(ended.branches[0])}`);
   await refusal("/resume", { branch_id: "main", target_minute: DURATION }, 409, RANGE);
   check(tree.openFiles.size === 0, `files left open: ${[...tree.openFiles]}`);
+}
+// A status is two writes, the branch's record and its Run's, and the page may be closed between
+// them (#650): the branch's record then still says running, which the next start's recovery
+// finds, and not the Run's alone, which nothing would recover. The branch is computed to its Run's
+// end, so the recovery leaves it and its Run completed (#673).
+{
+  const ended = await store.branchRecord(tree, PROJECT, RUN, "main");
+  const records = store.stepRecords(tree);
+  const statuses = async () => {
+    const run = JSON.parse((await get("")).body);
+    return `${run.status} ${run.branches[0].status}`;
+  };
+  for (const [from, to, left] of [
+    ["paused", "running", "paused running"],
+    ["running", "completed", "completed running"],
+  ]) {
+    await records.setStatus(PROJECT, RUN, "main", from);
+    check((await statuses()) === `${from} ${from}`, `a status ${from}: ${await statuses()}`);
+    const write = tree.write;
+    let writes = 0;
+    tree.write = async (...given) => {
+      writes += 1;
+      if (writes > 1) throw new Error("the page closed");
+      return write(...given);
+    };
+    const closed = await records.setStatus(PROJECT, RUN, "main", to).then(
+      () => false,
+      () => true,
+    );
+    tree.write = write;
+    check(closed && (await statuses()) === left, `the page closed between ${from} and ${to}: ${await statuses()}`);
+    const recovered = await compute.recoverInterrupted({ wasm, tree, branchLock: lockSet.branchLock });
+    check(recovered.join() === `${PROJECT}/${RUN}/main` && (await statuses()) === "completed completed", `after the page closed between ${from} and ${to}: ${recovered} ${await statuses()}`);
+  }
+  await store.setRunStatus(tree, PROJECT, RUN, "completed");
+  await store.writeBranch(tree, PROJECT, RUN, ended);
 }
 
 // The stored Run reads back to the sample's digests, and its frames are the sample's.

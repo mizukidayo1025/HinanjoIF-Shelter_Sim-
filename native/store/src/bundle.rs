@@ -15,8 +15,8 @@
 //! names in order, their paths relative to the folder. The browser reads them back
 //! (`importProject`): it checks the records and reads each branch's stored Run back to its digests.
 //! What the Python server keeps beside them for itself (its locks, the drafts of previews, the LLM
-//! usage accounts, tapes and settings) is not carried; any other file is refused, as the browser
-//! refuses it.
+//! usage accounts, their audit, tapes and settings, the PDF reports made with an LLM and their
+//! attempts) is not carried; any other file is refused, as the browser refuses it.
 
 use std::fs;
 use std::path::Path;
@@ -35,8 +35,9 @@ const MAGIC: &[u8; 16] = b"\x89SHELTERSIM-PRJ\n";
 
 /// The files of a Project's folder the Python server keeps for itself, which a bundle leaves out:
 /// at the top, in a Run's folder and in a branch's folder.
-const PROJECT_OWN: [&str; 4] = ["drafts", "preparation.json", "usage", "usage-tapes"];
-const RUN_OWN: [&str; 6] = ["worker-lock", "usage.json", "analysis.json", "analysis-tape.json", "compiler-tape.json", "llm.json"];
+const PROJECT_OWN: [&str; 5] = ["drafts", "preparation.json", "usage", "usage-audit", "usage-tapes"];
+const RUN_OWN: [&str; 8] =
+    ["worker-lock", "usage.json", "analysis.json", "analysis-tape.json", "compiler-tape.json", "llm.json", "pdf-attempts", "pdf-reports"];
 const BRANCH_OWN: [&str; 1] = ["worker-lock"];
 
 /// Whether a bundle holds the file at `parts` (relative to the Project's folder): the browser's

@@ -79,11 +79,12 @@ pub struct StoredRunWriter {
 
 impl StoredRunWriter {
     /// The writer of a new stored Run in `folder` (made where it is not there), whose files it
-    /// empties.
-    pub fn create(folder: &Path, quota: Quota) -> Result<Self> {
+    /// empties: what they held no longer counts on `quota`.
+    pub fn create(folder: &Path, mut quota: Quota) -> Result<Self> {
         fs::create_dir_all(folder)?;
-        let data = AppendFile::open(&folder.join(DATA), true)?;
-        let journal = AppendFile::open(&folder.join(JOURNAL), true)?;
+        let mut data = AppendFile::open(&folder.join(DATA))?;
+        let mut journal = AppendFile::open(&folder.join(JOURNAL))?;
+        quota.release(data.truncate(0)? + journal.truncate(0)?);
         sync_dir(folder)?;
         Ok(Self::of(RunWriter::new(), data, journal, quota))
     }
@@ -91,8 +92,8 @@ impl StoredRunWriter {
     /// The writer that appends what `core` queues to the stored Run in `folder` as it is (`core`
     /// goes on after a line of its journal: `RunWriter::after`, `after_end`).
     pub fn append(folder: &Path, core: RunWriter, quota: Quota) -> Result<Self> {
-        let data = AppendFile::open(&folder.join(DATA), false)?;
-        let journal = AppendFile::open(&folder.join(JOURNAL), false)?;
+        let data = AppendFile::open(&folder.join(DATA))?;
+        let journal = AppendFile::open(&folder.join(JOURNAL))?;
         Ok(Self::of(core, data, journal, quota))
     }
 

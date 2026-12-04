@@ -74,7 +74,7 @@ approved hashは確認した正準ScenarioSpecそのものに結び付きます�
 
 ### ブラウザーで計算するBranchの先頭（#267）
 
-ブラウザーで計算する（`POST runs/{run}/resume`、`native/wasm/js/compute.mjs`。手順は中核の`sheltersim_core::compute`、下の「計算の段取り」）Branchの記録は、保存したRunの目録の「先頭にできる行」を指します。先頭にできるのは、`export`の行（0分）、`saved`の行（どれも、その前にログと標本の塊がすべて保存されています）、`end`の行です。目録の行を書いて書き込みを終えて（flush）から記録を書くので、記録が計算の確定点です。記録の先頭より後の行は、次の先頭まで届かなかった計算で、続けるときに切り落とします（目録を先に、続けて`data.pack`の、どの行も指さないbytesを切ります）。先頭にできる行と、切り落とす長さは中核が決めます（`run_store::Journal::heads`、`Journal::cut`、#368）。そのBranchから分岐した子が、先頭より後の行まで親の部分を読む場合は、切り落とさずに断ります（子は親の部分を写さずに参照するので、#368の決定6）。
+ブラウザーで計算する（`POST runs/{run}/resume`、`native/wasm/js/compute.mjs`。手順は中核の`sheltersim_core::compute`、下の「計算の段取り」）Branchの記録は、保存したRunの目録の「先頭にできる行」を指します。先頭にできるのは、`export`の行（0分）、`saved`の行（どれも、その前にログと標本の塊がすべて保存されています）、`end`の行です。目録の行を書いて書き込みを終えて（flush）から記録を書くので、記録が計算の確定点です。記録の先頭より後の行は、次の先頭まで届かなかった計算で、続けるときに切り落とします（目録を先に、続けて`data.pack`の、どの行も指さないbytesを切ります）。目標の分が計算の残りの範囲にないときは、切り落とす前に断り、ファイルを変えません（最後まで計算したBranchは、どの目標も断ります。その`end`の行の後には質問の会話があります。#624）。先頭にできる行と、切り落とす長さは中核が決めます（`run_store::Journal::heads`、`Journal::cut`、#368）。そのBranchから分岐した子が、先頭より後の行まで親の部分を読む場合は、切り落とさずに断ります（子は親の部分を写さずに参照するので、#368の決定6）。
 
 途中の点を先頭にできるよう、点を保存する前に、いつもログと標本の塊を閉じます（中核の`RunWriter::save`、`Blocks::seal`。形v5からは`runAndStore`も同じで、目録の`saved`の行の塊の数は、その行の前に保存した塊の数と等しくなります。#368の決定2）。閉じた後の記録は新しい塊に入るので、点の前に保存した塊だけで点に戻せ、戻したRunはそのまま後ろへ塊を足していけます（#251の`Restore`は、戻したRunの塊をすべて閉じたものとして持ちます）。塊の区切りが変わるだけで、記録、標本、digestは変わりません。続けるときは、先頭の点に戻したRunの表と塊の数が、目録のその点までの表と塊の行と合うことを確かめ（`RunWriter::after`と`fits`）、合わなければ続けずに`failed`にします。
 
@@ -95,7 +95,7 @@ approved hashは確認した正準ScenarioSpecそのものに結び付きます�
 - **古い形のRun**：#427より前にPythonのserverが保存したRun（Runのフォルダーに`checkpoints/`があり、Branchに目録がないもの）は、ブラウザーの形v1〜v4と同じく`stored_run_outdated`の誤り（「古い保存の形（Python の Checkpoint）…計算し直してください」）にします。
 - **LLMの記録**：APIキーのあるサーバーの計算は、中核のLLMの口（`Computation.set_llm`、PythonのLLMRouterを`RouterLink`で、#428）を使い、問い合わせを保存したRunのLLMのテープ（`llm_tape`の部品）に残します。テープのあるRunを途中の分に戻すときは、戻した点より後の問い合わせにテープから答えます（Providerは呼びません）。
 - **1つのファイル**：Projectを1つのファイル（`.shelterproj`、ブラウザーの`exportProject`と同じ形の版2）に書きます（`bundle.rs`）。Pythonのserverだけが持つファイル（lock、下書き、LLMの利用の記録・テープ・設定）は入れません。それ以外の知らないファイルは、ブラウザーと同じく断ります。
-- **確かめ**：`cargo test -p sheltersim_core --test core compute::`は、メモリーのホストで段取りの機械を動かし、0分から計算したRunと区切って計算したRunがブラウザーの保存したRunとbyteまで同じになること、記録の先頭の動き、欠けた行の切り落とし、途中で止めたときの保存、分岐・質問・中断の手順、断る文を確かめます。`cargo test -p sheltersim_store`は、`native/wasm/tests/node_stored_runs.mjs`の6つの保存したRun（途中で止め、ページを閉じたときのように中断してから直し、終わりまで計算して質問を残すRun`stopped`を含む）を、この置き場で作り直します。どちらも中核の段取りの機械を通ります。fixtureと同じ圧縮（deflateのstored block）では、目録・`data.pack`・記録（`stored_runs/records.json`）がブラウザーとbyteまで同じです。flate2では、各行の先頭のhashと圧縮前の部品が同じです。`tests/integration/test_run_files.py`は、PythonとRustのlockが互いに断ること、追記中に別のプロセスが読めること、Branchを持ったまま強制終了した書き手のlockが外れ、欠けた行が読まれず、続きの計算で最後まで同じ結果になることを確かめます。
+- **確かめ**：`cargo test -p sheltersim_core --test core compute::`は、メモリーのホストで段取りの機械を動かし、0分から計算したRunと区切って計算したRunがブラウザーの保存したRunとbyteまで同じになること、記録の先頭の動き、欠けた行の切り落とし、途中で止めたときの保存、分岐・質問・中断の手順、断る文、目標の分が範囲外で断った計算がファイルを変えないこと（#624）を確かめます。`cargo test -p sheltersim_store`は、`native/wasm/tests/node_stored_runs.mjs`の6つの保存したRun（途中で止め、ページを閉じたときのように中断してから直し、終わりまで計算して質問を残すRun`stopped`を含む）を、この置き場で作り直します。どちらも中核の段取りの機械を通ります。fixtureと同じ圧縮（deflateのstored block）では、目録・`data.pack`・記録（`stored_runs/records.json`）がブラウザーとbyteまで同じです。flate2では、各行の先頭のhashと圧縮前の部品が同じです。`tests/integration/test_run_files.py`は、PythonとRustのlockが互いに断ること、追記中に別のプロセスが読めること、Branchを持ったまま強制終了した書き手のlockが外れ、欠けた行が読まれず、続きの計算で最後まで同じ結果になることを確かめます。
 
 ## ブラウザーの時系列・レポート・LLMの状態（#266）
 

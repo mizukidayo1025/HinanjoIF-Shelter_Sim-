@@ -5,7 +5,7 @@
 //! the branch's record moves at each saved point and at the target; a line cut short after the
 //! head is cut off first; a computation stopped early saves where it got to; a fork, a question's
 //! turn and the recovery of an interrupted branch take their steps; and what is refused is
-//! refused with the store's texts.
+//! refused with the store's texts, a target outside what is left before anything is cut.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -396,6 +396,38 @@ fn a_turn_is_kept_after_the_end_line_a_line_cut_short_cut_off_first() {
     memory.run(&mut Procedure::start(other.clone(), tick_start(360)));
     let refused = memory.try_run(&mut Procedure::keep_turn(other, b"{}".to_vec()));
     assert!(matches!(refused, Err(Failure::Error(_))), "{refused:?}");
+}
+
+#[test]
+fn a_going_on_refused_for_its_target_cuts_nothing_off() {
+    // #624: the target is checked before the cut, so a refusal leaves the files as they are.
+    let mut memory = Memory::new();
+    let at = Where::new("p", "r", "main");
+    memory.run(&mut Procedure::start(at.clone(), tick_start(360)));
+    let files = |memory: &Memory| (memory.files[&key(&at, "journal.jsonl")].clone(), memory.files[&key(&at, "data.pack")].clone());
+    let duration = duration();
+    // A line cut short after the head: a target not after the head, or past the end, keeps it.
+    memory.files.get_mut(&key(&at, "journal.jsonl")).unwrap().extend_from_slice(b"{\"kind\":");
+    let before = files(&memory);
+    memory.steps.clear();
+    for target in [0, duration + 1] {
+        assert_eq!(memory.refusal(&mut Procedure::go_on(at.clone(), target)), OUT_OF_RANGE);
+    }
+    assert!(!memory.steps.iter().any(|step| matches!(step, Step::Truncate { .. })), "{:?}", memory.steps);
+    assert!(files(&memory) == before, "a going on refused changed the files");
+    // A branch computed to its end, with a question's turn after its "end" line: nothing is left
+    // to compute, so every target is refused, and the turn stays.
+    assert_eq!(memory.go_on(&at, duration, 720), "completed");
+    assert_eq!(memory.run(&mut Procedure::keep_turn(at.clone(), br#"{"question":"q"}"#.to_vec())), Step::Done);
+    let before = files(&memory);
+    assert_eq!(Journal::parse(&before.0).unwrap().turns().len(), 1);
+    memory.steps.clear();
+    for target in [1, duration, duration + 1] {
+        assert_eq!(memory.refusal(&mut Procedure::go_on(at.clone(), target)), OUT_OF_RANGE);
+    }
+    assert!(!memory.steps.iter().any(|step| matches!(step, Step::Truncate { .. })), "{:?}", memory.steps);
+    assert!(files(&memory) == before, "a going on refused changed the files");
+    assert_eq!(Journal::parse(&memory.files[&key(&at, "journal.jsonl")]).unwrap().turns().len(), 1);
 }
 
 #[test]

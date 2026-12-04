@@ -45,7 +45,7 @@ approved hashは確認した正準ScenarioSpecそのものに結び付きます�
 | `runs/<run>/branches/<branch>/branch.json` | Branchの記録（`schema_version`、`run_id`、`branch_id`、`parent_branch_id`、`fork_minute`、`computed_until`、`checkpoint_hash`、`status`） |
 | `runs/<run>/branches/<branch>/journal.jsonl`、`data.pack` | Branchの保存したRun（#252。形は中核の`sheltersim_core::run_store`、読み書きは`run_store.mjs`） |
 
-記録は、鍵を並べたJSONと改行です。Scenarioとevidenceは書いたときのbytesのまま持ち、答えるときもそのまま埋め込みます（JSで読み直すと`1.0`が`1`になるため）。
+記録は、鍵を並べたJSONと改行です。Scenarioとevidenceは書いたときのbytesのまま持ち、答えるときもそのまま埋め込みます（JSで読み直すと`1.0`が`1`になるため）。ブラウザーは記録を書き直すとき、ファイルの隣に書いて閉じたときに置き換える書き方（`createWritable`）で書くので、書き込みが失敗したり、途中でページが閉じられたりしても、記録は前の中身のまま残ります（#638。dedicated Workerでもsync access handleでその場に書き直しません。`createWritable`のない環境だけ、新しいbytesを書いてからファイルを切り詰めます）。BranchとRunの状態は、ローカル版・VM版と同じく、Branchの状態を書いた後にRunの状態をそのまとめにします（どれかのBranchが`queued`か`running`ならRunも`running`）。ほかのタブが同じRunの別のBranchを計算している間は、先に終わったタブがRunの状態を上書きしないので、Runは削除できません（#636）。
 
 欄の名前は#427より前のPythonの記録のものです。今の中身が名前と違うもの（ローカル版・VM版も同じ。違うのは`storage`の上限の出どころと`last_fork`を持つ所だけです）：
 
@@ -61,7 +61,7 @@ approved hashは確認した正準ScenarioSpecそのものに結び付きます�
 
 1つのファイル（`sheltersim-project-bundle`、版2、拡張子`.shelterproj`）は、Projectのフォルダーのファイルをそのまま並べたものです。中のBranchの保存したRunを形v5（#368）にしたので、版を2に上げました。版1のファイルは古い形のRunを持つので読まず、「版1は読めない」という誤りにします（計算し直します）。形v6（#478）と形v7（#628、#629）では版を上げていません（形v6のRunは今も読めます）。版2のファイルの中のRunが形v5なら、読み込むときにRunの`stored_run_outdated`の誤りになります。先頭から、16 bytesの印（`0x89`、`SHELTERSIM-PRJ`、`0x0a`）、版（4 bytes、big-endian）、目録の長さ（4 bytes）、目録のsha256（32 bytes）、目録（JSON：`format`、`version`、`project_id`、作った道具の`source`、各entryの`path`・`length`・`sha256`）、各entryのbytesの順です。Branchの保存したRunは、目録のpieceの種類を読まずにファイルごと運ぶので、#251が足す途中の世界もそのまま入ります。
 
-読み込み（`importProject`）は、印、版、目録とentryのsha256、記録どうしの関係（Scenarioのhash、RunのScenario、Branchの親）を確かめます。続けて、各Branchの保存したRunを、メモリーの中に置いたentryから読み戻し、digest（`readAndVerify`。分岐の子は、親のentryの部分も読みます）と記録の先頭を確かめます。すべて合ってから書きます。どれかが合わなければ誤りにし、何も書きません。`project.json`は最後に書くので、途中で止まったProjectは一覧に出ません。同じIDのProjectがあれば断ります。`replace`では、ファイルを確かめ終えてから古いものを消して書きます。そのため、確かめで断られたときは古いProjectがそのまま残ります（#273）。消した後に書き込みそのものが失敗したとき（容量が足りないなど）は、古いProjectは戻らず、新しいものも残りません。違う版のファイルは「版Nは読めない」という誤りにします。
+読み込み（`importProject`）は、印、版、目録とentryのsha256、記録どうしの関係（Scenarioのhash、RunのScenario、Branchの親）を確かめます。続けて、各Branchの保存したRunを、メモリーの中に置いたentryから読み戻し、各部品のbytes、digest（`readAndVerify`。`end`の行まで保存したRunだけ。分岐の子は、親のentryの部分も読みます）と記録の先頭を確かめます。記録の先頭は、目録の「先頭にできる行」（`export`・`saved`・`end`の行）のうち、記録の`checkpoint_hash`と`computed_until`に合う行でなければなりません。`completed`のBranchではそれが`end`の行です。最後まで計算していないBranch（計算前のRun、目標の分や中止で`paused`、`interrupted`、作っただけの分岐の子）も、記録の先頭のまま読み込みます（#635）。すべて合ってから書きます。どれかが合わなければ誤りにし、何も書きません。`project.json`は最後に書くので、途中で止まったProjectは一覧に出ません。同じIDのProjectがあれば断ります。`replace`では、ファイルを確かめ終えてから古いものを消して書きます。そのため、確かめで断られたときは古いProjectがそのまま残ります（#273）。消した後に書き込みそのものが失敗したとき（容量が足りないなど）は、古いProjectは戻らず、新しいものも残りません。違う版のファイルは「版Nは読めない」という誤りにします。
 
 | 関数 | 使う所 |
 |---|---|

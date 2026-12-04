@@ -1617,7 +1617,8 @@ fn start_record(world: &World, program: &EffectProgram, program_hash: &str, sour
     Ok(())
 }
 
-/// A `facility_outage` effect: its start event, and its expiry event where it ends.
+/// A `facility_outage` effect: its start event, and its expiry event where it ends within the run.
+/// One that ends at the run's duration lasts to the end, as one without an end does (#622).
 fn schedule_facility_outage(world: &World, program: &EffectProgram, effect: &Effect, target: &Arc<str>, make: &mut Make<'_>, head: &Head<'_>) -> Result<()> {
     let units = projected_units(world, program, effect)?;
     let modifier = V::Str(modifier_id(&program.program_id, &effect.effect_id));
@@ -1630,7 +1631,8 @@ fn schedule_facility_outage(world: &World, program: &EffectProgram, effect: &Eff
         0,
         None,
     )?;
-    if let Some(end) = effect.end_minute {
+    let duration = world.duration_minutes()?;
+    if let Some(end) = effect.end_minute.filter(|end| *end < duration) {
         make(effect, end, "effect_program_expire", head(&[("modifier_id", modifier), ("facility_id", V::Str(target.clone()))]), "expiry", 20, Some(start))?;
     }
     Ok(())

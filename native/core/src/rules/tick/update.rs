@@ -19,6 +19,7 @@ use crate::rules::care_receipts;
 use crate::rules::kit::{check_metric_state, POLICY_FAULT};
 use crate::rules::movement::{self, KEY as MOVEMENT};
 use crate::rules::overlay::{Beds, OVERLAY_KEY, PLAN_UNREAD};
+use crate::rules::population_lifecycle;
 use crate::rules::psychology::{self, Applied, Delta, PsychologyResult};
 use crate::rules::replan::{self, Replanning, Second};
 use crate::rules::social_propagation as social;
@@ -154,6 +155,7 @@ where
     let moving = holding.held(MOVEMENT, movement::OTHER_MOVEMENT);
     let staff = holding.held(crate::state::staff_operations::NAME, "the world holds another document than the row's");
     let overlay = holding.held(OVERLAY_KEY, replan::OTHER_OVERLAY);
+    let lifecycle = holding.held(population_lifecycle::KEY, population_lifecycle::OTHER_LIFECYCLE);
     let schema = tick.value_section(&holding, SectionId::OverlaySchema, |configs| &configs.overlay_schema, parse_overlay_schema)?;
     let policies = tick.policies.clone();
     let replanning = Replanning {
@@ -162,6 +164,7 @@ where
         beds: Beds { overlay: &overlay, movement: &moving, schema: &schema, walking: &section, geo: plan.get().map(|geo| &**geo) },
         movement: &section,
         staff_service: &policies.services.staff,
+        lifecycle: &lifecycle,
     };
     let mut written = false;
     for agent_id in ids {

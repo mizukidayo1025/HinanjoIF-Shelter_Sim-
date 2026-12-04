@@ -2343,14 +2343,7 @@ pub fn reserves_of(world: &World) -> Result<Vec<Pending>> {
 
 /// Python's `repr` of a value a ledger's text names.
 pub fn repr_of(value: &V) -> String {
-    match value {
-        V::Null => "None".to_owned(),
-        V::Bool(true) => "True".to_owned(),
-        V::Bool(false) => "False".to_owned(),
-        V::Int(number) => number.to_string(),
-        V::Str(text) => py_repr(text),
-        other => format!("{other:?}"),
-    }
+    crate::validate::repr(value)
 }
 
 /// A kernel's failure as the host's error: the ledger's text inside its rule's error, or what the

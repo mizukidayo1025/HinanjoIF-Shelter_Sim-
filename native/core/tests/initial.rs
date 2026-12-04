@@ -194,3 +194,47 @@ fn a_planned_sequence_that_leaves_no_next_sequence_is_refused_not_a_panic() {
     let refused = initial::entry(&serde_json::to_vec(&scenario).unwrap()).err().map(|error| format!("{error:?}"));
     assert_eq!(refused.as_deref(), Some("Value(\"a planned event's sequence leaves no next event sequence\")"));
 }
+
+/// The coefficients of `body_dynamics` and `information_spread.query_threshold` the rules read
+/// during the Run, each written as the int `0` (which the Scenario's checks accept as a number
+/// within its range, and JSON keeps as `0`), run as `0.0` does: the Run reaches its end with the
+/// same metric samples. Before, the Run stopped at the minute a rule first read one (#741).
+#[test]
+fn a_coefficient_written_as_an_int_runs_as_the_float_does() {
+    use sheltersim_core::plain::PlainRun;
+    const BODY: [&str; 15] = [
+        "affect_transfer_rate",
+        "relationship_trust_gain",
+        "relationship_trust_decay_per_day",
+        "cooperation_positive_gain",
+        "cooperation_negative_reduction",
+        "cooperation_reassurance_gain",
+        "cooperation_discontent_reduction",
+        "social_action_affect_transfer",
+        "complaint_reassurance_gain",
+        "complaint_discontent_reduction",
+        "hygiene_support_relief",
+        "correction_uncertainty_reduction",
+        "correction_reassurance_gain",
+        "caregiver_assistance_stress_relief",
+        "language_access_uncertainty_relief",
+    ];
+    let case = world_case("hundred");
+    let ran = |zero: Value| {
+        let mut scenario: Value = serde_json::from_str(case["scenario"].as_str().unwrap()).unwrap();
+        for name in BODY {
+            scenario["model_configs"]["body_dynamics"][name] = zero.clone();
+        }
+        scenario["model_configs"]["information_spread"]["query_threshold"] = zero;
+        let raw = serde_json::to_vec(&scenario).unwrap();
+        let entry: Value = serde_json::from_slice(&initial::entry(&raw).unwrap()).unwrap();
+        let mut run = PlainRun::of_entry(&entry).unwrap();
+        let outcome = run.advance(1440).map_err(|stopped| format!("stopped at minute {} ({:?}): {:?}", stopped.minute, stopped.at, stopped.error));
+        (outcome, run.host.metrics_digest())
+    };
+    let (float_outcome, float_metrics) = ran(serde_json::json!(0.0));
+    assert_eq!(float_outcome, Ok(1440), "the float 0.0");
+    let (int_outcome, int_metrics) = ran(serde_json::json!(0));
+    assert_eq!(int_outcome, Ok(1440), "the int 0");
+    assert_eq!(int_metrics, float_metrics);
+}

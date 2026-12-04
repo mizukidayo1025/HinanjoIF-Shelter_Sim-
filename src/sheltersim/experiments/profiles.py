@@ -224,8 +224,14 @@ class GeneratedProfileSet:
     def from_json(cls, value: str) -> GeneratedProfileSet:
         """Load and validate a generated profile artifact."""
         document = json.loads(value)
+        if not isinstance(document, dict):
+            raise ValueError("a generated profile artifact must be an object")
         if document.get("schema_version") != 2 or isinstance(document.get("schema_version"), bool):
             raise ValueError("unsupported generated profile schema version")
+        if not isinstance(document.get("manifest"), dict) or not isinstance(
+            document.get("profiles"), list
+        ):
+            raise ValueError("a generated profile artifact needs its manifest and profiles")
         manifest = ProfileGenerationManifest.model_validate(document["manifest"])
         if manifest.schema_version != document["schema_version"]:
             raise ValueError("profile artifact and manifest schema versions do not match")

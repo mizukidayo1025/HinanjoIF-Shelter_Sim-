@@ -102,3 +102,15 @@ fn a_world_starts_with_nothing_derived() {
     assert_eq!(world.derived.get_mut().stamps(), [None, None]);
     assert!(world.derived.try_borrow_mut().is_ok());
 }
+
+/// A list as `policy_registry.suite_id` is refused as another unknown suite is, with a ValueError,
+/// not a TypeError that the Scenario's check lets through as an exception (#743).
+#[test]
+fn a_list_as_the_model_suite_is_refused_as_a_value_error() {
+    use sheltersim_core::error::Error;
+    use sheltersim_core::value::V;
+    let json = serde_json::json!({"policy_registry": {"schema_version": 3, "suite_id": []}});
+    let configs = V::from_json(&json).expect("JSON values");
+    let refusal = sheltersim_core::validate::selection::select(&configs).expect_err("a list is no suite");
+    assert!(matches!(&refusal, Error::Value(text) if text == "unsupported or incorrectly versioned model suite"), "{refusal:?}");
+}

@@ -79,6 +79,17 @@ pub fn exact_int(value: &V) -> Result<i64> {
     }
 }
 
+/// A config's number: a float, or an int that a float holds exactly (not a bool). The Scenario's
+/// checks take a coefficient of `0` or `1` as the number it is (#741), so the rules read it as the
+/// float; None for anything else.
+pub fn config_number(value: &V) -> Option<f64> {
+    match value {
+        V::Float(number) => Some(*number),
+        V::Int(number) if number.unsigned_abs() <= 1 << 53 => Some(*number as f64),
+        _ => None,
+    }
+}
+
 /// A str and nothing else.
 pub fn exact_str(value: &V) -> Result<&Arc<str>> {
     match value {

@@ -1,7 +1,8 @@
-//! The format of a stored Run (`run_store`, format v6 of #478): the journals the browser writes
-//! (`tests/data/stored_runs/`, written by `native/wasm/tests/node_stored_runs.mjs`, which checks
-//! that the browser still writes them) read back, each line encoded again to its bytes; the lines
-//! of the format and the ones it refuses (an older format among them: compute it again); lines cut
+//! The format of a stored Run (`run_store`, format v7 of #628 and #629): the journals the browser
+//! writes (`tests/data/stored_runs/`, written by `native/wasm/tests/node_stored_runs.mjs`, which
+//! checks that the browser still writes them) read back, each line encoded again to its bytes; the
+//! lines of the format and the ones it refuses (an older format among them: compute it again); the
+//! line that says how a Run is linked; a Run of format v6, which is still read; lines cut
 //! short or not matching their sha256; the heads and their hash, the same whatever compressor wrote
 //! the pieces; the cuts, the seeks and the reads a restore needs, through the chain of a fork and
 //! its parent; the saved points' schedule; the append-only records and their counts; the check of
@@ -14,11 +15,12 @@ use std::fs;
 use serde_json::Value;
 use sheltersim_core::archive::{Restore, SavedPoint};
 use sheltersim_core::checkpoint::sha256_hex;
+use sheltersim_core::llm::{Limits, Linked};
 use sheltersim_core::model_version::{self, ModelStatus, Versions};
 use sheltersim_core::plain::PlainRun;
 use sheltersim_core::run_store::{
     records, Chain, Fork, ForkOrigin, HeadKind, Journal, Line, Next, Piece, PieceLine, RecordKind, RunLine, RunWriter, Schedule, Storing, Verified, Verify,
-    FORMAT, OUTDATED_CODE, SAVE_EVERY,
+    FORMAT, FORMAT_V6, OUTDATED_CODE, SAVE_EVERY,
 };
 use sheltersim_core::sensitive;
 
@@ -259,6 +261,128 @@ fn a_whole_line_that_is_not_a_line_of_the_format_is_an_error() {
         let text = error_text(&bytes);
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
+}
+
+/// The "llm_link" line (#628, #629): how a Run is linked from it on, every limit written, read back
+/// to the same line; null without a link. In a journal it changes the Run's link, after the
+/// exported world; anything else is refused.
+#[test]
+fn a_line_says_how_the_run_is_linked_from_it_on() {
+    let linked = Linked { offline: false, limits: Limits::default() };
+    let json = String::from_utf8(Line::Link(Some(linked)).to_json()).unwrap();
+    let wanted = concat!(
+        r#"{"kind":"llm_link","link":{"offline":false,"limits":{"social":{"stress_threshold":0.65,"cooldown_minutes":240,"per_agent_per_day":3,"#,
+        r#""global_per_day":4,"event_delay_minutes":1,"complaint_wait_minutes":30},"priority":{"stress_threshold":0.65,"global_per_day":4}}}}"#
+    );
+    assert_eq!(json, wanted);
+    assert_eq!(Line::of_json(json.as_bytes()).unwrap(), Line::Link(Some(linked)));
+    let none = r#"{"kind":"llm_link","link":null}"#;
+    assert_eq!(String::from_utf8(Line::Link(None).to_json()).unwrap(), none);
+    assert_eq!(Line::of_json(none.as_bytes()).unwrap(), Line::Link(None));
+    // A threshold that is a whole number is written as a float, and the limits are the ones
+    // `Limits::from_json` reads.
+    let other = Linked {
+        offline: true,
+        limits: Limits::from_json(br#"{"social":{"stress_threshold":0,"cooldown_minutes":5},"priority":{"stress_threshold":1}}"#).unwrap(),
+    };
+    let other_json = String::from_utf8(Line::Link(Some(other)).to_json()).unwrap();
+    assert!(other_json.contains(r#""offline":true"#), "{other_json}");
+    assert!(
+        other_json.contains(r#""social":{"stress_threshold":0.0,"cooldown_minutes":5,"#) && other_json.contains(r#""priority":{"stress_threshold":1.0,"#),
+        "{other_json}"
+    );
+    assert_eq!(Line::of_json(other_json.as_bytes()).unwrap(), Line::Link(Some(other)));
+    let value: Value = serde_json::from_str(&other_json).unwrap();
+    assert_eq!(Limits::from_json(value["link"]["limits"].to_string().as_bytes()).unwrap(), other.limits);
+    // The line has no piece: its head hash is its sha256's, and it is no head.
+    let encoded = Line::Link(Some(linked)).encode();
+    assert_eq!((encoded.head.as_str(), encoded.sha256.as_str()), (sha256_hex(json.as_bytes()).as_str(), sha256_hex(json.as_bytes()).as_str()));
+
+    // In a journal: how the Run was linked after each line.
+    let bytes = journal_bytes("from_zero");
+    let read = journal("from_zero");
+    let upto = |index: usize| bytes[..read.entries()[index].end as usize].to_vec();
+    let after = |index: usize, json: &str| [upto(index), line(json)].concat();
+    let journal = Journal::parse(&[upto(1), line(&json), line(&other_json), line(none), line(&read.entries()[2].json)].concat()).unwrap();
+    let links: Vec<Option<Linked>> = (0..journal.entries().len()).map(|index| journal.link_at(index).unwrap()).collect();
+    assert_eq!(links, [None, None, Some(linked), Some(other), None, None]);
+    assert!(journal.link_at(6).is_err());
+    assert_eq!(journal.heads().len(), 1);
+    assert_eq!(journal.state_at(4).unwrap(), journal.state_at(1).unwrap());
+    // The fixtures' Runs were never linked.
+    for name in NAMES {
+        let journal = self::journal(name);
+        assert!((0..journal.entries().len()).all(|index| journal.link_at(index).unwrap().is_none()), "{name}");
+        assert!(journal.run().unwrap().keeps_link(), "{name}");
+    }
+
+    let edited = |edit: &dyn Fn(&mut Value)| {
+        let mut value: Value = serde_json::from_str(&json).unwrap();
+        edit(&mut value["link"]);
+        serde_json::to_string(&value).unwrap()
+    };
+    let v6 = journal_bytes("computed_v6");
+    let v6_export = self::journal("computed_v6").entries()[1].end as usize;
+    let end = read.end_index().unwrap();
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (after(1, none), "an llm_link line that changes nothing"),
+        ([upto(1), line(&json), line(&json)].concat(), "an llm_link line that changes nothing"),
+        (after(0, &json), "a Run from minute 0 without its exported world"),
+        ([&bytes[..], &line(&json)].concat(), "a line after the end line"),
+        ([&upto(end - 1)[..], &line(&json)].concat(), "a line between the world and the end line"),
+        ([&v6[..v6_export], &line(&json)].concat(), "an llm_link line in a Run of format sheltersim-run-v6"),
+        (after(1, r#"{"kind":"llm_link"}"#), "a line without link"),
+        (after(1, r#"{"kind":"llm_link","link":true}"#), "link that is not an object"),
+        (after(1, r#"{"kind":"llm_link","link":null,"more":1}"#), "a key this format does not have: more"),
+        (after(1, &edited(&|link| drop(link.as_object_mut().unwrap().remove("offline")))), "link without offline"),
+        (after(1, &edited(&|link| link["offline"] = 0.into())), "offline of link is not true or false"),
+        (after(1, &edited(&|link| link["minute"] = 0.into())), "a key this format does not have: minute"),
+        (after(1, &edited(&|link| drop(link["limits"]["social"].as_object_mut().unwrap().remove("cooldown_minutes")))), "social without cooldown_minutes"),
+        (after(1, &edited(&|link| link["limits"]["priority"]["budget"] = 1.into())), "a key this format does not have: budget"),
+        (after(1, &edited(&|link| link["limits"]["social"]["stress_threshold"] = "0.5".into())), "stress_threshold of social is not a number"),
+        (after(1, &edited(&|link| link["limits"]["priority"]["global_per_day"] = serde_json::json!(1.5))), "global_per_day of priority is not a count"),
+        (
+            after(1, &edited(&|link| link["limits"]["social"]["stress_threshold"] = serde_json::json!(1.5))),
+            "a link's limits: social stress threshold must be in 0..1",
+        ),
+        (after(1, &edited(&|link| link["limits"]["priority"]["global_per_day"] = 0.into())), "a link's limits: support priority daily cap must be positive"),
+    ];
+    for (bytes, wanted) in cases {
+        let text = error_text(&bytes);
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+}
+
+/// A stored Run of format v6 is still read (`computed_v6`: the fixture `computed` as the code before
+/// format v7 wrote it, #628): its lines are format v7's, each encoded again byte for byte with its
+/// own format, its heads the same lines with the same hashes as `computed`'s; it says nothing of how
+/// it was linked.
+#[test]
+fn a_run_of_format_v6_is_read_as_it_is() {
+    let bytes = journal_bytes("computed_v6");
+    // The sha256 `runs.json` held for `computed` while the fixtures were of format v6.
+    assert_eq!(sha256_hex(&bytes), "73cfe1c92094d3a672fa0f10bab8527d13e2c8b5b91566e2b5702554fdda9135");
+    let v6 = Journal::parse(&bytes).unwrap();
+    let run = v6.run().unwrap();
+    assert_eq!((run.format, run.keeps_link()), (FORMAT_V6, false));
+    assert!(v6.entries()[0].json.contains(r#""format":"sheltersim-run-v6""#));
+    let mut at = 0;
+    for entry in v6.entries() {
+        let end = entry.end as usize;
+        assert_eq!(entry.line.encode().bytes, bytes[at..end], "{}", entry.json);
+        at = end;
+    }
+    assert_eq!(at, bytes.len());
+    let v7 = journal("computed");
+    assert_eq!((v7.run().unwrap().format, v7.run().unwrap().keeps_link()), (FORMAT, true));
+    assert!(v7.run().unwrap().same_run(run) && v7.run().unwrap() != run);
+    // But for the format, the two are the same lines: the heads have the same hashes.
+    assert_eq!(v6.entries()[1..], v7.entries()[1..]);
+    assert_eq!(v6.heads(), v7.heads());
+    assert!((0..v6.entries().len()).all(|index| v6.link_at(index).unwrap().is_none()));
+    // A new Run that starts as it does, and a fork of it, are of this code's format.
+    assert_eq!(RunLine::same_start(run).format, FORMAT);
+    assert_eq!(RunLine::forked(run, 400, "main").format, FORMAT);
 }
 
 #[test]

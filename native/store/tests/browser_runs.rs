@@ -56,7 +56,7 @@ fn the_store_writes_the_browsers_stored_runs_and_records_byte_for_byte() {
     // The Project's bundle of these files (`export_project`, the file a person downloads): its
     // manifest and the order of its entries are pinned too (#489).
     let bundle = made.files.export_project("p1", &serde_json::json!({"tool": "test"})).unwrap();
-    assert_eq!(sha256_hex(&bundle), "1c626e9eff7410d2d0777881d3a8c04883d5f9524b71fc39a86fe3d8714f160f");
+    assert_eq!(sha256_hex(&bundle), "2d08109013acfbf6e2d9f30caac1e5f5ec411ab55384970fe4afde49eadc38e4");
     seeks_reach_the_browsers_worlds(&made);
 }
 

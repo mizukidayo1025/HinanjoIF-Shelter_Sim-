@@ -7,7 +7,7 @@ with the structured form the Scenario screen sends for 20 people and 0.1 days in
 examples' texts, and an earlier fork. The examples themselves are built on the judges' VM
 (docs/vm-deploy.md) and for the browser site (deploy-browser.yml).
 
-The examples are in the browser's folders and format v6 (#427); the browser's form of each is
+The examples are in the browser's folders and format v7 (#427); the browser's form of each is
 the same Project written as one file (`--bundles`, #265), which native/wasm/tests import.
 """
 

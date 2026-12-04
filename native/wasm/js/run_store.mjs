@@ -1,7 +1,8 @@
 // A Run in the browser stored as it is computed, and read back (Issue #252, PR 6-5), with saved
 // points to seek to a minute (Issue #251).
 //
-// The format is the core's (`sheltersim_core::run_store`, format v6 of #478; its module
+// The format is the core's (`sheltersim_core::run_store`, format v7 of #628; a Run of format v6
+// is read and gone on with as it is; its module
 // documentation says what a Run's folder holds): which pieces are written and when, the journal's
 // lines, the heads, where a seek starts and what it reads, the checks of each piece, the check of
 // private data, and the chain of a fork's Run and its parents' it reads pieces of. This file is the host's side: it opens the files (a backend), compresses each
@@ -27,7 +28,7 @@
 // (savedPointStep, savedPointDue).
 
 /// The format written and read (the core's `run_store::FORMAT`).
-export const FORMAT = "sheltersim-run-v6";
+export const FORMAT = "sheltersim-run-v7";
 /// The compression of the pieces, which the "run" line names.
 export const COMPRESSION = "deflate-raw";
 /// The code of the core's error for a Run stored in an older format: compute it again.

@@ -10,6 +10,7 @@ use super::records;
 use crate::archive::{self, SAVED_POINT_VERSION};
 use crate::checkpoint::sha256_hex;
 use crate::error::{Error, Result};
+use crate::llm::Linked;
 use crate::plain::PlainRun;
 use crate::sensitive::Guard;
 
@@ -90,11 +91,20 @@ pub struct Fork {
 /// exported world, each saved point's world, the world at the end, the log's records, the metric
 /// samples and the LLM tape's entries. A check that fails is the call's
 /// error, and nothing of that call is queued.
+///
+/// It also keeps how the Run is linked (`PlainRun::linked`, #628, #629): each time `take` finds the
+/// Run linked otherwise than the last line said (at first: without a link), an "llm_link" line is
+/// queued before the pieces of the ticks computed since. The host gives a Run its link before the
+/// first tick it computes with it.
 #[derive(Clone, Debug, Default)]
 pub struct RunWriter {
     state: State,
     queue: VecDeque<Pending>,
     saved: Vec<SavedLine>,
+    /// How the Run was linked at the last line queued.
+    link: Option<Linked>,
+    /// The writer goes on with a Run of format v6, whose journal takes no "llm_link" line.
+    v6: bool,
     /// The LLM tape's entries taken and not queued yet (`PlainRun::take_tape`, #428).
     tape: Vec<Vec<u8>>,
     guard: Guard,
@@ -106,9 +116,10 @@ impl RunWriter {
         Self::default()
     }
 
-    /// The writer that goes on after the journal's line `head`, from what the Run had stored then.
+    /// The writer that goes on after the journal's line `head`, from what the Run had stored and
+    /// how it was linked then.
     pub fn after(journal: &Journal, head: usize) -> Result<Self> {
-        Ok(Self { state: journal.state_at(head)?, ..Self::new() })
+        Ok(Self { state: journal.state_at(head)?, link: journal.link_at(head)?, v6: !journal.run()?.keeps_link(), ..Self::new() })
     }
 
     /// The writer that appends conversation turns (`turns`) to a Run stored to its end: a turn is
@@ -223,7 +234,8 @@ impl RunWriter {
 
     /// Takes the LLM tape's entries `run` kept since the last call (`PlainRun::take_tape`; none
     /// without an LLM), and queues the tables' new entries and the newly sealed blocks (every block
-    /// when `last`) of the log and of the samples of `run`. Call it between two ticks. The tape's
+    /// when `last`) of the log and of the samples of `run`, after an "llm_link" line where `run` is
+    /// linked otherwise than the last line said. Call it between two ticks. The tape's
     /// entries wait for the next saved point or the end (`save`, `finish`), and go into one piece
     /// there.
     pub fn take(&mut self, run: &mut PlainRun, last: bool) -> Result<()> {
@@ -239,6 +251,11 @@ impl RunWriter {
         for index in self.state.samples.blocks..sample_end {
             let lines = run.host.samples.block_lines(index as usize)?;
             self.guard.check(&lines.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+        }
+        let link = run.linked();
+        if !self.v6 && link != self.link {
+            self.queue.push_back(Pending::Line(Line::Link(link)));
+            self.link = link;
         }
         if log_end > self.state.log.blocks {
             let [strings, shapes] = run.log_table_counts()?.map(|count| count as u64);

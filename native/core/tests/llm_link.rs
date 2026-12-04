@@ -12,6 +12,9 @@
 //!   next, or past its end, stops the tick.
 //! - A stored Run keeps the tape in its `llm_tape` pieces; a seek restores a saved point and
 //!   computes the ticks after it from the tape.
+//! - A stored Run keeps how it was linked in its "llm_link" lines (#628, #629): a seek links the Run
+//!   the same way, also where it has asked nothing yet. One of format v6, which has no such line,
+//!   is linked where it kept a tape, as the host says.
 //!
 //! The port behind Python's `LLMRouter` (`PlainRun.set_llm`) is
 //! `tests/integration/test_plain_run_llm.py`'s.
@@ -24,10 +27,10 @@ use serde_json::{json, Value};
 use sheltersim_core::compute::{Replaying, Seeker};
 use sheltersim_core::error::{Error, Result};
 use sheltersim_core::events::EventStatus;
-use sheltersim_core::llm::{self, check_answer, Entry, Limits, LlmLink, Offline, Replay, Reply, Task, REPLAY_MISMATCH, REPLAY_MISSING};
+use sheltersim_core::llm::{self, check_answer, Entry, Limits, Linked, LlmLink, Offline, Replay, Reply, Task, REPLAY_MISMATCH, REPLAY_MISSING};
 use sheltersim_core::model_version;
 use sheltersim_core::plain::PlainRun;
-use sheltersim_core::run_store::{records, Chain, Journal, Next, RecordKind, RunWriter, Schedule, Storing};
+use sheltersim_core::run_store::{records, Chain, Journal, Line, Next, RecordKind, RunWriter, Schedule, Storing, FORMAT, FORMAT_V6};
 use sheltersim_core::value::V;
 use sheltersim_core::world::WorldCell;
 
@@ -497,4 +500,220 @@ fn a_stored_run_keeps_the_tape_and_a_seek_computes_from_it() {
     let calls = seeking.llm_calls() as usize;
     assert!(calls > 0);
     assert_eq!(seeking.take_tape(), tape[from..from + calls].to_vec());
+}
+
+/// `tick_core`'s worlds, as the bytes a stored Run starts from.
+fn export() -> Vec<u8> {
+    serde_json::to_vec(&load::data("tick_core")).unwrap()
+}
+
+/// The world `generated` computed to its end and stored with a saved point every `every` minutes,
+/// without compression. `link` is called at minute 0 and at each saved point before the end,
+/// before the ticks after it: where a host gives a Run its link. The Run at its end, and its files.
+fn stored_run(every: u64, mut link: impl FnMut(i64, &mut PlainRun)) -> (PlainRun, Files) {
+    let export = export();
+    let mut run = PlainRun::of_worlds_json(&export, "generated").unwrap();
+    let storing = Storing { model_versions: model_version::engine_signatures(), compression: "none".to_owned(), save_every: every };
+    let mut writer = RunWriter::new();
+    let mut files = Files::default();
+    writer.start(&run, export, Some("generated".to_owned()), &storing).unwrap();
+    files.flush(&mut writer);
+    let schedule = Schedule { every };
+    let duration = run.duration().unwrap();
+    link(0, &mut run);
+    loop {
+        let step = schedule.step(run.minute().unwrap(), 50, None);
+        let ran = run.advance(step).unwrap();
+        writer.take(&mut run, false).unwrap();
+        if ran < step {
+            break;
+        }
+        let minute = run.minute().unwrap();
+        if schedule.due(minute, duration) {
+            writer.save(&mut run).unwrap();
+            link(minute, &mut run);
+        }
+        files.flush(&mut writer);
+    }
+    writer.take(&mut run, true).unwrap();
+    writer.save(&mut run).unwrap();
+    writer.finish(&mut run).unwrap();
+    files.flush(&mut writer);
+    (run, files)
+}
+
+/// The world `generated` computed straight to `minute` without stopping, `link` called at the
+/// minutes `stored_run` calls it at (0 and every `every` minutes).
+fn straight_run(every: i64, minute: i64, mut link: impl FnMut(i64, &mut PlainRun)) -> PlainRun {
+    let mut run = PlainRun::of_worlds_json(&export(), "generated").unwrap();
+    let mut at = 0;
+    while at < minute {
+        link(at, &mut run);
+        let next = (at + every).min(minute);
+        assert_eq!(run.advance((next - at) as u64).unwrap(), (next - at) as u64);
+        at = next;
+    }
+    run
+}
+
+/// The Run of the stored Run `journal` (its pieces in `files`) sought to `minute`, the host saying
+/// `replaying`.
+fn sought_run(journal: &[u8], files: &Files, minute: i64, replaying: Replaying) -> PlainRun {
+    let chain = Chain::new(Journal::parse(journal).unwrap()).unwrap();
+    let mut seeker = Seeker::new(&chain, minute, replaying).unwrap();
+    while let Some(position) = seeker.next(&chain).unwrap() {
+        seeker.give(&chain, files.piece(&chain, position).to_vec()).unwrap();
+    }
+    seeker.finish().unwrap().run
+}
+
+/// No one is asked about: every request is under the stress limit.
+const NEVER: &[u8] =
+    br#"{"social":{"stress_threshold":1.0,"cooldown_minutes":0,"global_per_day":1000,"per_agent_per_day":1000},"priority":{"stress_threshold":1.0,"global_per_day":1000}}"#;
+
+/// A Run computed with a link that has asked nothing yet keeps no tape entry, but its rules have
+/// counted what they did not ask (`support_priority_runtime_v1`). A seek between two saved points
+/// links the Run again, and reaches the Run computed straight to that minute with the same link
+/// (#628).
+#[test]
+fn a_seek_of_a_linked_run_without_tape_entries_is_the_run_computed_straight() {
+    let limits = Limits::from_json(NEVER).unwrap();
+    let linked = |_: i64, run: &mut PlainRun| {
+        let (fake, _) = Fake::new();
+        run.set_llm(Box::new(fake), limits).unwrap();
+    };
+    let every = 120;
+    let (run, files) = stored_run(every, linked);
+    // No call, no tape entry: only what was not asked, counted.
+    assert_eq!(run.llm_calls(), 0);
+    assert_eq!(Journal::parse(&files.journal).unwrap().end().unwrap().counts.tape, 0);
+    let skipped = namespace(&run, "support_priority_runtime_v1").unwrap();
+    assert!(skipped["skipped_by_reason"]["below_stress_threshold"].as_i64().unwrap() > 0, "{skipped}");
+    let mut mismatches = Vec::new();
+    for minute in [60_i64, 250, 301, 340] {
+        let seeking = sought_run(&files.journal, &files, minute, Replaying { offline: false, limits });
+        let straight = straight_run(every as i64, minute, linked);
+        if seeking.state_digest().unwrap() != straight.state_digest().unwrap() {
+            let state = |run: &PlainRun| namespace(run, "support_priority_runtime_v1");
+            mismatches.push((minute, state(&seeking), state(&straight)));
+        }
+    }
+    assert!(mismatches.is_empty(), "the seek differs from the straight Run (minute, sought, straight): {mismatches:?}");
+}
+
+/// A stored Run keeps how it was linked for each stretch of its ticks (its "llm_link" lines):
+/// here without a link, then with one within the open limits, then with an offline one within
+/// others. A seek into a stretch links the Run as it was there, whatever the host says, and
+/// reaches the Run computed straight with the same links from the same minutes (#628, #629).
+#[test]
+fn a_stored_run_keeps_how_it_was_linked_and_a_seek_links_it_the_same_way() {
+    let open = Linked { offline: false, limits: Limits::from_json(OPEN).unwrap() };
+    let quiet = Linked { offline: true, limits: Limits::from_json(NEVER).unwrap() };
+    let every = 120;
+    let links = |minute: i64, run: &mut PlainRun| match minute {
+        120 => {
+            let (fake, _) = Fake::new();
+            run.set_llm(Box::new(fake), open.limits).unwrap();
+        }
+        240 => run.set_llm(Box::new(Offline), quiet.limits).unwrap(),
+        _ => {}
+    };
+    let (run, files) = stored_run(every, links);
+    assert!(run.llm_calls() == 0 && run.linked() == Some(quiet));
+    let journal = Journal::parse(&files.journal).unwrap();
+    assert_eq!(journal.run().unwrap().format, FORMAT);
+    assert!(journal.end().unwrap().counts.tape > 0);
+    // A line where the link changes, before the pieces of the ticks computed with it: none for the
+    // first stretch, one after each of the two saved points the link was given at.
+    let lines: Vec<(usize, Option<Linked>)> = journal
+        .entries()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| match entry.line {
+            Line::Link(link) => Some((index, link)),
+            _ => None,
+        })
+        .collect();
+    let points = journal.saved_points();
+    assert_eq!(lines, [(points[0] + 1, Some(open)), (points[1] + 1, Some(quiet))]);
+    // How the Run was linked for the ticks after the exported world and after each saved point.
+    let after = |index: usize| journal.link_after(index).unwrap();
+    assert_eq!([after(journal.find("export").unwrap()), after(points[0]), after(points[1]), after(points[2])], [None, Some(open), Some(quiet), Some(quiet)]);
+    for (minute, linked) in [(60, None), (120, Some(open)), (150, Some(open)), (239, Some(open)), (240, Some(quiet)), (300, Some(quiet)), (360, Some(quiet))] {
+        let seeking = sought_run(&files.journal, &files, minute, Replaying::default());
+        assert_eq!(seeking.linked(), linked, "minute {minute}");
+        assert_eq!(seeking.state_digest().unwrap(), straight_run(every as i64, minute, links).state_digest().unwrap(), "minute {minute}");
+    }
+}
+
+/// The files of a stored Run as the code before format v7 wrote them: the "run" line of format v6,
+/// and no "llm_link" line (a line without a piece: the pieces are the same bytes at the same
+/// places).
+fn as_v6(files: &Files) -> Files {
+    let mut v6 = Files { offset: files.offset, ..Files::default() };
+    for (entry, raw) in Journal::parse(&files.journal).unwrap().entries().iter().zip(&files.raw) {
+        let json = match entry.line {
+            Line::Link(_) => continue,
+            Line::Run(_) => entry.json.replace(FORMAT, FORMAT_V6),
+            _ => entry.json.clone(),
+        };
+        v6.journal.extend_from_slice(format!("{json}\t{}\n", sheltersim_core::checkpoint::sha256_hex(json.as_bytes())).as_bytes());
+        v6.raw.push(raw.clone());
+    }
+    v6
+}
+
+/// A stored Run of format v6 does not say how it was linked, and is read as it was before format
+/// v7: a seek links it where it kept a tape, as the host says (within the model's limits where the
+/// host says nothing), and going on with it writes no "llm_link" line.
+#[test]
+fn a_stored_run_of_format_v6_is_linked_where_it_kept_a_tape_as_the_host_says() {
+    let limits = Limits::from_json(OPEN).unwrap();
+    let linked = |_: i64, run: &mut PlainRun| {
+        let (fake, _) = Fake::new();
+        run.set_llm(Box::new(fake), limits).unwrap();
+    };
+    let every = 120;
+    let (_, files) = stored_run(every, linked);
+    assert!(Journal::parse(&files.journal).unwrap().entries().iter().any(|entry| matches!(entry.line, Line::Link(_))));
+    let v6 = as_v6(&files);
+    let journal = Journal::parse(&v6.journal).unwrap();
+    assert_eq!((journal.run().unwrap().format, journal.run().unwrap().keeps_link()), (FORMAT_V6, false));
+    assert!(journal.end().unwrap().counts.tape > 0);
+    // The host says how the Run was linked: its tape answers within the limits the host gives.
+    let seeking = sought_run(&v6.journal, &v6, 300, Replaying { offline: false, limits });
+    assert_eq!(seeking.linked(), Some(Linked { offline: false, limits }));
+    assert_eq!(seeking.state_digest().unwrap(), straight_run(every as i64, 300, linked).state_digest().unwrap());
+    assert_eq!(sought_run(&v6.journal, &v6, 240, Replaying::default()).linked(), Some(Linked { offline: false, limits: Limits::default() }));
+    // One that kept no tape is not linked, whatever the host says: format v6 cannot tell a linked
+    // Run that has asked nothing from a Run without a link (#628 stays for it).
+    let never = Limits::from_json(NEVER).unwrap();
+    let (_, silent) = stored_run(every, |_, run| {
+        let (fake, _) = Fake::new();
+        run.set_llm(Box::new(fake), never).unwrap();
+    });
+    let silent = as_v6(&silent);
+    assert_eq!(sought_run(&silent.journal, &silent, 300, Replaying { offline: false, limits: never }).linked(), None);
+    // Going on with it from a saved point, linked: no "llm_link" line, in a journal of format v6.
+    let head = journal.saved_points()[0];
+    let mut run = sought_run(&v6.journal, &v6, journal.saved(head).unwrap().minute, Replaying { offline: false, limits });
+    let mut writer = RunWriter::after(&journal, head).unwrap();
+    assert_eq!(run.advance(60).unwrap(), 60);
+    writer.save(&mut run).unwrap();
+    let mut more = Files::default();
+    more.flush(&mut writer);
+    let gone_on = Journal::parse(&[&v6.journal[..journal.entries()[head].end as usize], &more.journal[..]].concat()).unwrap();
+    assert_eq!(gone_on.saved_points().len(), 2);
+    assert!(gone_on.entries().iter().all(|entry| !matches!(entry.line, Line::Link(_))));
+    // The same going on with the Run of format v7 knows the link it had: no second line for it.
+    let v7 = Journal::parse(&files.journal).unwrap();
+    let head = v7.saved_points()[0];
+    let mut run = sought_run(&files.journal, &files, v7.saved(head).unwrap().minute, Replaying::default());
+    let mut writer = RunWriter::after(&v7, head).unwrap();
+    assert_eq!(run.advance(60).unwrap(), 60);
+    writer.save(&mut run).unwrap();
+    let mut more = Files::default();
+    more.flush(&mut writer);
+    assert!(Journal::parse(&[&files.journal[..v7.entries()[head].end as usize], &more.journal[..]].concat()).unwrap().saved_points().len() == 2);
+    assert!(!String::from_utf8_lossy(&more.journal).contains("llm_link"));
 }

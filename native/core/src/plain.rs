@@ -50,7 +50,7 @@ use crate::events::EventRow;
 use crate::geometry::Geo;
 use crate::host::{Contract, Foreign, Holding, Host, Llm, Phase, Stage, Trace, TraceLevel, TxnKind, NO_FOREIGN};
 use crate::json::Encoder;
-use crate::llm::{Limits, LlmLink, SocialLimits};
+use crate::llm::{Limits, Linked, LlmLink, SocialLimits};
 use crate::load::{self, FloorPlans, Loaded, Sections};
 use crate::rules::action_lifecycle::ActiveActions;
 use crate::rules::common_operations::Logged;
@@ -587,6 +587,12 @@ impl PlainRun {
     pub fn set_llm(&mut self, link: Box<dyn LlmLink>, limits: Limits) -> Result<()> {
         self.host.llm = Some(Runtime::new(link, limits, self.rng_state.clone())?);
         Ok(())
+    }
+
+    /// How the Run is linked now (`set_llm`): None without a link. A stored Run keeps it in its
+    /// "llm_link" lines (`RunWriter::take`), so that a seek links the Run it restores the same way.
+    pub fn linked(&self) -> Option<Linked> {
+        self.host.llm.as_ref().map(|runtime| Linked { offline: runtime.link.offline(), limits: runtime.limits })
     }
 
     /// The entries of the LLM's tape since the last call (`llm::tape_entry`), in order: none without

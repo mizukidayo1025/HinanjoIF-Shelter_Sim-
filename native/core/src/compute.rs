@@ -35,9 +35,11 @@
 //! - `set_status`: a branch's status and its Run's, as the host keeps them.
 //!
 //! The ticks run in `advance` only, and the steps after them are what the host does under the
-//! store's transaction (#465): a Run's LLM link may take that transaction itself. A seek's ticks of
-//! a Run that kept an LLM tape are answered from the tape's entries after the restored point's
-//! count (`llm::Replay`, #428).
+//! store's transaction (#465): a Run's LLM link may take that transaction itself. The host gives a
+//! Run its link (`PlainRun::set_llm`) at the first `Step::Compute`, before any tick: the stored Run
+//! keeps how the Run is linked with the ticks' pieces (its "llm_link" lines, #628, #629). A seek
+//! links the Run as the stored Run says it was for the ticks it computes again, answered from the
+//! tape's entries after the restored point's count (`llm::Replay`, #428).
 //!
 //! A step the host cannot do is the host's error; the procedure is not used after an error (its
 //! own or the host's), except `fail`, which gives the steps a computation from the start takes to
@@ -1418,7 +1420,8 @@ impl Procedure {
             Then::GoOn => self.head.expect("the head").minute,
             Then::Fork => self.fork.as_ref().expect("a fork").minute,
         };
-        // The ticks of a Run that kept an LLM tape are answered from it, within the model's limits.
+        // The Run is linked as its stored Run says it was (`Seeker`); one of format v6, which does
+        // not say, where it kept a tape, within the model's limits.
         self.seeker = Some(Seeker::new(self.chain(), minute, Replaying::default())?);
         self.seek_next(then)
     }

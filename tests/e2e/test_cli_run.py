@@ -133,3 +133,22 @@ def test_a_model_matrix_is_computed_as_runs_and_compared_by_seed(
     with pytest.raises(SystemExit):
         cli.main(["evaluate-models", *run.project, *arguments])
     assert "base-seed-1 exists" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("seed", [2**53 + 1, 2**63, 2**64 + 7])
+def test_a_scenario_with_a_seed_past_2_53_is_computed_as_a_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], small_benchmark_scenario, seed: int
+) -> None:
+    """A Scenario's seed is any int from 0 (`ScenarioSpec.seed`; the core reads it as its text,
+    tests/integration/test_scenario_seeds.py), so `run` makes and computes its Run, whose record
+    keeps the seed (#699)."""
+    run = Cli(tmp_path, capsys)
+    document = json.loads(small_benchmark_scenario(30).canonical_json())
+    document["seed"] = seed
+    scenario = ScenarioSpec.model_validate(document)
+
+    computed = run("run", "--scenario", str(run.frozen(scenario, "large")), "--run-id", "a")
+
+    assert computed["branch"]["status"] == "completed"
+    assert computed["branch"]["computed_until"] == 30
+    assert run("inspect", "--run-id", "a", "--record")["seed"] == seed

@@ -29,6 +29,7 @@ v4) is not read: 409 `stored_run_outdated`, compute it again.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -42,6 +43,10 @@ from urllib.parse import parse_qs, urlencode
 from sheltersim import native
 from sheltersim.storage.projects import StorageError
 from sheltersim.web.stored_runs import FILES, project_files, storage_error
+
+# A process that has set its branch's final status releases its lease and ends, within
+# milliseconds; the bound only ends a wait for one that hangs (`ProjectAPI._settle`).
+_END_TIMEOUT_SECONDS = 120.0
 
 _JSON: dict[str, Any] = {
     "separators": (",", ":"),
@@ -581,14 +586,20 @@ class ProjectAPI:
         """`POST runs/{run}/resume`: computing a branch from its head toward target_minute starts
         (the browser's `Computing.resume`: Python's checks in their order)."""
         files = self.files
+        self._settle()
+        # A branch_id that is not a string names no branch and no job: it is refused where the
+        # files refuse an id, as the browser's `store.branchRecord` does (#675).
+        named = isinstance(branch_id, str)
         with self._lock:
             key = (project_id, run_id, branch_id)
-            if self._closed or key in self._jobs:
+            if self._closed or (named and key in self._jobs):
                 raise StorageError("background worker is busy; wait or pause the active run")
             if len(self._jobs) >= self._max_jobs:
                 raise StorageError(
                     "background workers are busy; wait until a running computation ends"
                 )
+            if not named:
+                raise StorageError("invalid artifact identifier")
             record = json.loads(files.branch_record(project_id, run_id, branch_id))
             scenario = files.run_scenario_bytes(project_id, run_id)
             # A Run of another model version is view-only; say so before any job starts.
@@ -690,9 +701,30 @@ class ProjectAPI:
             if self._jobs.get(key) is job:
                 del self._jobs[key]
 
+    def _settle(self) -> None:
+        """Waits for the jobs whose process has set its branch's final status to be forgotten.
+        A process writes that status itself, a moment before it ends and its watcher forgets its
+        job (`_watch`); a request in between would find the branch, or the limit of jobs, still
+        busy. A request that looks at the jobs waits here first, so a client that sees the status
+        may start the next computation, as the thread worker's `finish` lets it (#674). Called
+        without the lock, which the watcher takes to forget its job."""
+        if self._worker != "process":
+            return
+        with self._lock:
+            jobs = list(self._jobs.items())
+        for (project_id, run_id, branch_id), job in jobs:
+            try:
+                record = json.loads(self.files.branch_record(project_id, run_id, branch_id))
+            except ValueError:
+                continue
+            if record.get("status") not in {"queued", "running"} and job.watcher is not None:
+                job.watcher.join(_END_TIMEOUT_SECONDS)
+
     def _watch(self, process: Any, outcome: Any, key: tuple[str, str, str], job: _Job) -> None:
         """Wait for a computation's process. A process that ended without setting its branch's
-        final status (killed, crashed) leaves the branch interrupted, as a restart would."""
+        final status (killed, crashed) leaves the branch interrupted, as a restart would; one that
+        had computed it to its Run's end (and ended during the report's review) leaves it
+        completed, as the core's `Procedure::recover` does (#673)."""
         try:
             while True:
                 outcome.recv()
@@ -713,7 +745,12 @@ class ProjectAPI:
                 with files.transaction():
                     record = json.loads(files.branch_record(project_id, run_id, branch_id))
                     if record.get("status") in {"queued", "running"}:
-                        files.set_branch_status(project_id, run_id, branch_id, "interrupted")
+                        status = "interrupted"
+                        with contextlib.suppress(ValueError, KeyError):
+                            scenario = json.loads(files.run_scenario_bytes(project_id, run_id))
+                            if record.get("computed_until") == scenario["duration_minutes"]:
+                                status = "completed"
+                        files.set_branch_status(project_id, run_id, branch_id, status)
             except ValueError:
                 pass
             finally:
@@ -722,14 +759,15 @@ class ProjectAPI:
             self._forget(key, job)
 
     @_refusals
-    def cancel(self, project_id: str, run_id: str, branch_id: str | None) -> bytes:
+    def cancel(self, project_id: str, run_id: str, branch_id: Any) -> bytes:
         """`POST runs/{run}/cancel`: asks the Run's computations (of `branch_id` only, when
-        given) to stop at their next chunk; the Run as it is now."""
+        given) to stop at their next chunk; the Run as it is now. A branch_id that is not a
+        string is no computation's, as in the browser (#675)."""
         with self._lock:
             jobs = [
                 job
                 for key, job in self._jobs.items()
-                if key[:2] == (project_id, run_id) and branch_id in {None, key[2]}
+                if key[:2] == (project_id, run_id) and (branch_id is None or branch_id == key[2])
             ]
             for job in jobs:
                 job.cancel.set()
@@ -745,6 +783,7 @@ class ProjectAPI:
         """`POST runs/{run}/delete`: the Run's id as the confirmation, no computation of it
         running and a status that is not running; then its folder is removed."""
         files = self.files
+        self._settle()
         with self._lock:
             active = any(key[:2] == (project_id, run_id) for key in self._jobs)
             answer = answers().delete_answer(
@@ -772,6 +811,7 @@ class ProjectAPI:
         `program` (its JSON text), at once: `(the child's record, the receipt's JSON text, the
         child's state hash)`."""
         files = self.files
+        self._settle()
         with self._lock:
             if (project_id, run_id, parent_id) in self._jobs:
                 raise StorageError("pause background calculation before forking")
@@ -799,6 +839,7 @@ class ProjectAPI:
 
     def busy(self, project_id: str, run_id: str, branch_id: str) -> bool:
         """Whether a computation of the branch is running."""
+        self._settle()
         with self._lock:
             return (project_id, run_id, branch_id) in self._jobs
 

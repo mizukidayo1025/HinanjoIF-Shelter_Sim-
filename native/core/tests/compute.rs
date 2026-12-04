@@ -451,6 +451,39 @@ fn a_branch_left_running_with_its_lock_free_is_interrupted() {
 }
 
 #[test]
+fn a_branch_left_running_at_its_run_s_end_is_completed() {
+    // A computation stores its last minute and moves the record there, still `running`; its host
+    // sets the final status after it (the server after the report's review). A host that ended in
+    // between left a branch nothing could complete: `interrupted`, with no minute left to resume.
+    let status = |memory: &Memory, path: &str| serde_json::from_slice::<Value>(&memory.records[path]).unwrap()["status"].as_str().unwrap().to_owned();
+    let duration = duration();
+    let (ended, stopped) = (Where::new("p", "r", "ended"), Where::new("p", "r", "stopped"));
+    let mut memory = Memory::new();
+    memory.run(&mut Procedure::start(ended.clone(), tick_start(360)));
+    assert_eq!(memory.go_on(&ended, duration, 720), "completed");
+    let record = memory.record(&ended).unwrap();
+    assert_eq!((record["status"].as_str(), record["computed_until"].as_i64()), (Some("running"), Some(duration)));
+    let mut procedure = Procedure::recover();
+    assert_eq!(memory.run(&mut procedure), Step::Done);
+    assert_eq!(procedure.recovered(), [ended.clone()]);
+    assert_eq!((status(&memory, "p/r/ended/branch.json"), status(&memory, "p/r/run.json")), ("completed".to_owned(), "completed".to_owned()));
+    assert_eq!(memory.record(&ended).unwrap()["checkpoint_hash"], record["checkpoint_hash"]);
+    // A branch left before its Run's end is interrupted as before, and so is its Run; one whose
+    // journal cannot be read is too.
+    memory.run(&mut Procedure::start(stopped.clone(), tick_start(360)));
+    assert_eq!(memory.go_on(&stopped, 360, 720), "paused");
+    memory.set_status(key(&ended, "branch.json"), "running");
+    memory.files.insert(key(&ended, "journal.jsonl"), b"not a journal\n".to_vec());
+    let mut procedure = Procedure::recover();
+    assert_eq!(memory.run(&mut procedure), Step::Done);
+    assert_eq!(procedure.recovered(), [ended, stopped]);
+    for path in ["p/r/ended/branch.json", "p/r/stopped/branch.json", "p/r/run.json"] {
+        assert_eq!(status(&memory, path), "interrupted", "{path}");
+    }
+    assert!(memory.taken.is_empty(), "a lock was kept");
+}
+
+#[test]
 fn a_step_is_json_a_host_in_another_language_reads() {
     let at = Where::new("p", "r", "main");
     let piece = Step::Truncate { at: at.clone(), journal: 10, data: None };

@@ -329,6 +329,25 @@ class OperationalConditions(RegionModel):
         needs_resource_service = stock.status == "entered"
         needs_infrastructure = False
         infrastructure_config = self.infrastructure
+        if infrastructure_config is not None:
+            # ScenarioSpec rejects a dependent that is neither a facility nor another
+            # component's dependency; report it instead of handing the graph on.
+            dependency_ids = {edge.dependency_id for edge in infrastructure_config.dependency_edges}
+            dangling = sorted(
+                {
+                    edge.dependent_id
+                    for edge in infrastructure_config.dependency_edges
+                    if edge.dependent_id not in facility_by_id
+                    and edge.dependent_id not in dependency_ids
+                }
+            )
+            if dangling:
+                blockers.append(
+                    "infrastructure設定の依存関係が施設につながりません: "
+                    + ", ".join(repr(item) for item in dangling)
+                    + "。"
+                )
+                infrastructure_config = None
         facility_outage_windows: dict[str, list[tuple[int, int, int]]] = {}
         staff_unavailable_windows: dict[str, list[tuple[int, int]]] = {}
         environmental_stressor_windows: dict[str, list[tuple[int, int]]] = {}
@@ -396,12 +415,10 @@ class OperationalConditions(RegionModel):
                             "設備停止条件の復旧時刻はシミュレーション終了前にしてください。"
                         )
                         continue
-                    concurrent_units = sum(
-                        units
-                        for existing_start, existing_end, units in facility_outage_windows.get(
-                            condition.facility_id, ()
-                        )
-                        if start_minute < existing_end and end_minute > existing_start
+                    concurrent_units = _peak_units_out(
+                        facility_outage_windows.get(condition.facility_id, ()),
+                        start_minute,
+                        end_minute,
                     )
                     if concurrent_units + condition.units_out > working_capacity:
                         blockers.append(
@@ -567,7 +584,14 @@ class OperationalConditions(RegionModel):
                         "停電条件には依存関係を含むinfrastructure設定が必要です。施設への影響を推測していません。"
                     )
                     continue
-                affected = dependent_facilities(
+                # ScenarioSpec requires the component to be a node of the graph; a facility
+                # ID outside it would otherwise "reach" itself.
+                graph_nodes = {
+                    value
+                    for edge in infrastructure_config.dependency_edges
+                    for value in (edge.dependent_id, edge.dependency_id)
+                }
+                affected = condition.component_id in graph_nodes and dependent_facilities(
                     infrastructure_config.model_dump(mode="json"),
                     condition.component_id,
                     set(facility_by_id),
@@ -724,6 +748,25 @@ class OperationalConditions(RegionModel):
             for source_id in sorted(kinds)
             if kinds[source_id] in {"operator", "assumption", "inferred"}
         )
+
+
+def _peak_units_out(
+    windows: list[tuple[int, int, int]] | tuple[()], start_minute: int, end_minute: int
+) -> int:
+    """The most units the accepted outage windows have out at once within [start, end)."""
+    overlapping = [
+        (max(start, start_minute), min(end, end_minute), units)
+        for start, end, units in windows
+        if start_minute < end and end_minute > start
+    ]
+    # The count only rises where a window starts, so its peak is at one of those minutes.
+    return max(
+        (
+            sum(units for start, end, units in overlapping if start <= minute < end)
+            for minute in {start_minute, *(start for start, _, _ in overlapping)}
+        ),
+        default=0,
+    )
 
 
 def _repeating_windows(condition: object, duration_minutes: int) -> tuple[tuple[int, int], ...]:

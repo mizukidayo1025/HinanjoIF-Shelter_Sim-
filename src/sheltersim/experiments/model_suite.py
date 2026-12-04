@@ -22,6 +22,8 @@ def install_default_model_suite(
 
     Historical Scenarios with a registry selector keep their exact model set.
     New, unselected Scenario inputs receive a pinned candidate suite and coefficient set.
+    The suite is installed whole or not at all: configs it leaves outside (an explicit behavior
+    variant, affect variant or proximity mechanism) are returned as they are (#732).
     """
     result = deepcopy(configs)
     if "policy_registry" in result and not force:
@@ -47,7 +49,7 @@ def install_default_model_suite(
     }:
         # A behavior variant explicitly stored without a suite remains an
         # explicit research/comparison input rather than an accidental mix.
-        return result
+        return deepcopy(configs)
     behavior["policy"] = CORE_MODEL_SUITE_MODELS["behavior"]
     behavior["source_id"] = "ASM-SLEEP-AWARE-BEHAVIOR-V2"
     behavior.setdefault("sleep_debt_utility_weight", 1.0)
@@ -57,7 +59,7 @@ def install_default_model_suite(
     if force:
         body["affect_policy"] = CORE_MODEL_SUITE_MODELS["affect"]
     elif body["affect_policy"] != CORE_MODEL_SUITE_MODELS["affect"]:
-        return result
+        return deepcopy(configs)
     if force:
         body["awake_sleep_debt_minutes_per_minute"] = 0.5
         body["rest_sleep_debt_recovery_per_minute"] = 0.0
@@ -96,7 +98,7 @@ def install_default_model_suite(
     elif result.get("social_proximity", {}).get("enabled") is True:
         # An enabled proximity mechanism is an explicit input and needs a matching
         # model selector, so leave the Scenario outside the default suite.
-        return result
+        return deepcopy(configs)
     extras = {
         key: value
         for key, value in result.get("policy_registry", {}).items()

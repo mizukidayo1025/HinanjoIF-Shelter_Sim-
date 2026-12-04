@@ -1,8 +1,10 @@
 """Scientific-comparison checks prepared for final #122 execution."""
 
 import pytest
-from support.paths import SCENARIO_100_AGENTS
+from support.paths import BASELINE_100_7D, SCENARIO_100_AGENTS
 
+from sheltersim.contracts.policies import selected_models
+from sheltersim.experiments.model_suite import apply_default_model_suite
 from sheltersim.experiments.scenario import ScenarioSpec
 from sheltersim.experiments.validation import (
     EvaluationVariant,
@@ -293,3 +295,76 @@ def test_evaluation_variant_applies_toilet_and_staff_lifecycle_coefficients(
     assert all(assumptions[path]["source_id"] == rows[path]["source_id"] for path in parameters)
     source_ids = {source["id"] for source in changed.provenance["sources"]}
     assert {assumptions[path]["source_id"] for path in parameters} <= source_ids
+
+
+def test_a_policy_variant_of_a_suite_only_scenario_changes_only_the_named_domain():
+    """A variant that names one model keeps every other suite member of the baseline (#730).
+
+    `sheltersim prepare` pins the suite as only {"schema_version": 3, "suite_id": ...}; leaving
+    the suite must not fall back to the default models in the other domains."""
+    base = apply_default_model_suite(ScenarioSpec.load(BASELINE_100_7D))
+    assert base.model_configs["policy_registry"] == {
+        "schema_version": 3,
+        "suite_id": "core-model-suite-v2",
+    }
+    changed = _variant_scenario(
+        base,
+        EvaluationVariant.model_validate(
+            {"id": "fifo", "policies": {"queue": "strict-fifo-queue-v1"}}
+        ),
+        seed=8,
+    )
+
+    assert selected_models(changed.model_configs) == {
+        **selected_models(base.model_configs),
+        "queue": "strict-fifo-queue-v1",
+    }
+
+
+@pytest.mark.parametrize(
+    ("domain", "model"),
+    [
+        ("behavior", "utility-softmax-v1"),
+        ("behavior", "priority-rule-v1"),
+        ("social", "degroot-contact-v1"),
+        ("social", "sparse-family-zone-contact-v1"),
+        ("psychology", "mean-reverting-distress-v1"),
+    ],
+)
+def test_a_policy_variant_of_the_generated_scenario_selects_the_named_model(
+    generated_scenario, domain, model
+):
+    """The settings only the replaced model reads leave with it (#730): the v2 behavior's
+    sleep-debt weight, the social model's source and the life-state psychology's selectors."""
+    changed = _variant_scenario(
+        generated_scenario,
+        EvaluationVariant.model_validate({"id": "swap", "policies": {domain: model}}),
+        seed=8,
+    )
+
+    assert selected_models(changed.model_configs)[domain] == model
+
+
+def test_the_parameter_catalog_of_staff_configs_without_a_source_takes_the_models_source(
+    causal_stress_scenario,
+):
+    """`staff` and `staff_dynamics` without `source_id` pass ScenarioSpec (#731): their rows
+    name the installed model's assumption, as the configs' own defaults do."""
+    document = causal_stress_scenario().model_dump(mode="json")
+    document["model_configs"]["staff_dynamics"] = {"policy_version": "continuous-duty-fatigue-v1"}
+    scenario = ScenarioSpec.model_validate(document)
+    assert "source_id" not in scenario.model_configs["staff"]
+    assert "source_id" not in scenario.model_configs["staff_dynamics"]
+
+    rows = {row["path"]: row for row in parameter_catalog(scenario)}
+
+    assert rows["staff.support_task_minutes"]["source_id"] == "ASM-STAFF-SUPPORT-LIFECYCLE-V1"
+    assert rows["staff_dynamics.rest_minutes"]["source_id"] == "ASM-STAFF-DYNAMICS-V1"
+    changed = _variant_scenario(
+        scenario,
+        EvaluationVariant.model_validate(
+            {"id": "longer-support", "parameters": {"staff.support_task_minutes": 6}}
+        ),
+        seed=1,
+    )
+    assert changed.model_configs["staff"]["support_task_minutes"] == 6

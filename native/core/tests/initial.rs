@@ -109,6 +109,21 @@ fn the_core_builds_a_scenario_of_other_configs_and_its_records() {
 }
 
 #[test]
+fn the_evidence_of_staff_configs_without_a_source_names_the_models_assumption() {
+    // `staff` and `staff_dynamics` without `source_id` pass ScenarioSpec (#731): their
+    // parameter rows take the installed model's assumption, as the configs' defaults do.
+    let case = world_case("twenty");
+    let mut scenario: Value = serde_json::from_str(case["scenario"].as_str().unwrap()).unwrap();
+    scenario["model_configs"]["staff"] = serde_json::json!({"support_task_minutes": 5, "unresolved_after_minutes": 10});
+    scenario["model_configs"]["staff_dynamics"] = serde_json::json!({"policy_version": "continuous-duty-fatigue-v1"});
+    let raw = serde_json::to_vec(&scenario).unwrap();
+    let evidence: Value = serde_json::from_slice(&initial::evidence(&raw).unwrap()).unwrap();
+    let source = |path: &str| evidence["parameters"].as_array().unwrap().iter().find(|row| row["path"] == path).map(|row| row["source_id"].clone());
+    assert_eq!(source("staff.support_task_minutes"), Some(serde_json::json!("ASM-STAFF-SUPPORT-LIFECYCLE-V1")));
+    assert_eq!(source("staff_dynamics.rest_minutes"), Some(serde_json::json!("ASM-STAFF-DYNAMICS-V1")));
+}
+
+#[test]
 fn what_is_not_a_scenario_is_an_error_not_a_panic() {
     let case = world_case("twenty");
     let text = case["scenario"].as_str().unwrap();

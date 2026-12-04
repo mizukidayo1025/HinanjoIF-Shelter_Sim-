@@ -7,9 +7,10 @@ use std::fs;
 use serde_json::Value;
 use sheltersim_core::checkpoint::sha256_hex;
 use sheltersim_store::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION};
+use sheltersim_store::quota::CAPACITY_EXCEEDED;
 use sheltersim_store::records::{Branch, NewRun, ProjectFiles};
 
-use crate::support::{engine, make_browser_runs, TempDir};
+use crate::support::{engine, make_browser_runs, store_with_run, TempDir};
 
 fn status(record: &serde_json::Map<String, Value>) -> Option<&str> {
     record.get("status").and_then(Value::as_str)
@@ -73,6 +74,37 @@ fn a_run_is_running_while_any_of_its_branches_computes() {
     assert_eq!(files.set_branch_status(project, run, "main", "lost", None).unwrap_err().to_string(), "unsupported run status");
 }
 
+/// A branch's status and its Run's are two writes, and the second may not be done (the writer
+/// killed between them; here, the store's limit refusing it). What is left is a branch `running`
+/// under a Run that is not, which the next start's recovery makes `interrupted`, and never a Run
+/// `running` none of whose branches is, which nothing recovers and cannot be deleted (#650).
+#[test]
+fn a_status_half_written_leaves_a_branch_running_that_recovery_interrupts() {
+    let record = |files: &ProjectFiles| {
+        (status(&files.run_record("p", "r").unwrap()).map(str::to_owned), status(&files.branch_record("p", "r", "main").unwrap()).map(str::to_owned))
+    };
+    let both = |run: &str, branch: &str| (Some(run.to_owned()), Some(branch.to_owned()));
+    // Where the computation starts (the branch first) and where it ends (the Run first).
+    for (from, to, left) in [("paused", "running", both("paused", "running")), ("running", "completed", both("completed", "running"))] {
+        let dir = TempDir::new("server-status-half");
+        let files = store_with_run(dir.path(), None);
+        files.write_branch("p", "r", &Branch { branch_id: "main".to_owned(), ..Branch::default() }).unwrap();
+        files.set_branch_status("p", "r", "main", from, None).unwrap();
+        assert_eq!(record(&files), both(from, from));
+        // Room for the first record written with the longer status, not for the second.
+        let room = (to.len() - from.len()) as u64;
+        let limited = ProjectFiles::new(dir.path(), Some(files.usage().unwrap().bytes + room)).unwrap();
+        assert_eq!(limited.set_branch_status("p", "r", "main", to, None).unwrap_err().to_string(), CAPACITY_EXCEEDED);
+        assert_eq!(record(&files), left, "{from} to {to}");
+        // The next start.
+        assert_eq!(files.recover_interrupted().unwrap(), [("p".to_owned(), "r".to_owned(), "main".to_owned())], "{from} to {to}");
+        assert_eq!(record(&files), both("interrupted", "interrupted"));
+        let (run, branches) = files.run_listing("p", "r").unwrap();
+        let listed = sheltersim_core::answers::records::RunFiles { run, branches };
+        assert!(sheltersim_core::answers::routes::delete_answer("p", "r", Some(br#"{"confirmation":"r"}"#), false, &listed).is_ok(), "{from} to {to}");
+    }
+}
+
 #[test]
 fn a_run_the_python_server_stored_before_427_is_refused_as_an_older_format() {
     let dir = TempDir::new("server-python-run");
@@ -129,7 +161,21 @@ fn a_bundle_carries_a_projects_records_and_stored_runs_but_not_the_servers_own_f
     let made = make_browser_runs(dir.path(), ProjectFiles::new(dir.path(), None).unwrap());
     let files = &made.files;
     let folder = dir.path().join("p1");
-    for own in ["preparation.json", "drafts/d1.json", "usage/a.json", "runs/r-sample/usage.json", "runs/r-sample/llm.json", "runs/r-sample/worker-lock"] {
+    // With what the server keeps of a PDF report made with an LLM, and of its usage accounts'
+    // audit (#647).
+    let key = "a".repeat(64);
+    let (report, attempt) = (format!("runs/r-sample/pdf-reports/{key}.json"), format!("runs/r-sample/pdf-attempts/{key}.json"));
+    for own in [
+        "preparation.json",
+        "drafts/d1.json",
+        "usage/a.json",
+        "usage-audit/a.json",
+        "runs/r-sample/usage.json",
+        "runs/r-sample/llm.json",
+        "runs/r-sample/worker-lock",
+        &report,
+        &attempt,
+    ] {
         fs::create_dir_all(folder.join(own).parent().unwrap()).unwrap();
         fs::write(folder.join(own), b"{}").unwrap();
     }
@@ -142,7 +188,10 @@ fn a_bundle_carries_a_projects_records_and_stored_runs_but_not_the_servers_own_f
     let paths: Vec<&str> = entries.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths[0], "project.json");
     for path in &paths {
-        assert!(!path.contains("worker-lock") && !path.contains("usage") && !path.contains("llm.json") && !path.starts_with("drafts"), "{path}");
+        assert!(
+            !path.contains("worker-lock") && !path.contains("usage") && !path.contains("llm.json") && !path.contains("pdf-") && !path.starts_with("drafts"),
+            "{path}"
+        );
         assert_eq!(entries.iter().find(|(each, _)| each == path).unwrap().1, fs::read(folder.join(path)).unwrap());
     }
     for path in [

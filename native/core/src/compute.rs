@@ -155,7 +155,9 @@ pub enum Step {
     BranchRecord { at: Where, optional: bool },
     /// Give the records of the Run's branches (`Given::Texts`).
     Branches { project: String, run: String },
-    /// Give the ids of the store's Projects (`Given::Ids`).
+    /// Give the ids of the store's Projects whose record can be read (`Given::Ids`): one whose
+    /// record is corrupt or of another schema version is left out, so it does not stop the others'
+    /// recovery (#649).
     Projects,
     /// Give the ids of the Project's Runs (`Given::Ids`), or `Given::Failed` where they cannot be read.
     Runs { project: String },
@@ -176,7 +178,10 @@ pub enum Step {
     AppendLine(Where),
     /// Write the branch's record (`Given::Nothing`).
     WriteBranch { project: String, run: String, record: BranchRecord },
-    /// Set the branch's status and its Run's, as the host keeps them (`Given::Nothing`).
+    /// Set the branch's status and its Run's, as the host keeps them (`Given::Nothing`): the
+    /// branch's record first where the status is `queued` or `running`, the Run's first otherwise,
+    /// so a host stopped between the two leaves a branch `running` that a recovery finds, never a
+    /// Run `running` alone (#650).
     SetStatus { at: Where, status: String },
     /// Set the Run's status (`Given::Nothing`).
     SetRunStatus { project: String, run: String, status: String },
@@ -418,8 +423,8 @@ enum Phase {
     RecoverBranches,
     RecoverLock,
     RecoverRecord,
-    RecoverWritten,
     RecoverRunStatus,
+    RecoverWritten,
     RecoverUnlocked,
     // set a status
     Status,
@@ -964,12 +969,13 @@ impl Procedure {
             Phase::RecoverBranches => self.on_recover_branches(given),
             Phase::RecoverLock => self.on_recover_lock(given),
             Phase::RecoverRecord => self.on_recover_record(given),
-            Phase::RecoverWritten => {
-                Self::nothing(given)?;
-                self.phase = Phase::RecoverRunStatus;
-                Ok(Some(Step::SetRunStatus { project: self.at.project.clone(), run: self.at.run.clone(), status: INTERRUPTED.to_owned() }))
-            }
             Phase::RecoverRunStatus => {
+                Self::nothing(given)?;
+                self.phase = Phase::RecoverWritten;
+                let record = std::mem::take(&mut self.record);
+                Ok(Some(self.write_branch(BranchRecord { status: Some(INTERRUPTED.to_owned()), ..record })))
+            }
+            Phase::RecoverWritten => {
                 Self::nothing(given)?;
                 self.recovered.push(self.at.clone());
                 self.phase = Phase::RecoverUnlocked;
@@ -1338,7 +1344,9 @@ impl Procedure {
         Ok(Some(Step::BranchRecord { at: self.at.clone(), optional: false }))
     }
 
-    /// `Phase::RecoverRecord`: a running branch's record is marked interrupted.
+    /// `Phase::RecoverRecord`: a running branch's Run is marked interrupted, then its record: a
+    /// host stopped between the two leaves the branch `running`, which the next recovery finds,
+    /// and not its Run `running` alone, which none does.
     fn on_recover_record(&mut self, given: Option<Given>) -> Answer<Option<Step>> {
         let bytes = Self::text(given)?.ok_or_else(|| refused("saved artifact is missing or corrupt"))?;
         let record = BranchRecord::of_json(&bytes)?;
@@ -1346,8 +1354,9 @@ impl Procedure {
             self.phase = Phase::RecoverUnlocked;
             return Ok(Some(Step::Unlock(self.at.clone())));
         }
-        self.phase = Phase::RecoverWritten;
-        Ok(Some(self.write_branch(BranchRecord { status: Some(INTERRUPTED.to_owned()), ..record })))
+        self.record = record;
+        self.phase = Phase::RecoverRunStatus;
+        Ok(Some(Step::SetRunStatus { project: self.at.project.clone(), run: self.at.run.clone(), status: INTERRUPTED.to_owned() }))
     }
 
     /// `Phase::Acting`: the queued acts are done one at a time, then `then` comes.

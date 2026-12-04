@@ -1,8 +1,9 @@
 //! The core's computing procedure (`sheltersim_core::compute`, #476) done with a store's files: the
 //! steps a `Procedure` gives are done here (the records with `ProjectFiles`; a branch's stored Run
 //! with its folder's two files, each piece compressed, appended and flushed to the disk before its
-//! line, each line flushed before the next; the store's limit checked before each write; the locks
-//! of the branches' writers), and what they read or where they wrote is given back. The procedure
+//! line, each line flushed before the next; the store's limit checked before each write, the bytes
+//! of a file cut back or emptied counted off it; the locks of the branches' writers), and what they
+//! read or where they wrote is given back. The procedure
 //! decides everything else, as it does for the browser (`js/procedure.mjs`), so both write the same
 //! lines, pieces (before compression) and records.
 //!
@@ -146,7 +147,7 @@ impl Host {
                 }
             }
             Step::Branches { project, run } => Given::Texts(self.files()?.branches(project, run)?.iter().map(record_bytes).collect()),
-            Step::Projects => Given::Ids(self.files()?.projects()?.iter().filter_map(|record| record.get("project_id")?.as_str().map(str::to_owned)).collect()),
+            Step::Projects => Given::Ids(self.files()?.project_ids()?),
             Step::Runs { project } => Given::Ids(self.files()?.run_ids(project)?),
             Step::Journal(at) => {
                 let folder = self.folder(at)?;
@@ -180,17 +181,21 @@ impl Host {
                 for name in [DATA, JOURNAL] {
                     let path = folder.join(name);
                     self.reading.remove(&path);
-                    let file = AppendFile::open(&path, true)?;
+                    let mut file = AppendFile::open(&path)?;
+                    // What the file held was measured with the store: emptied, it no longer counts.
+                    self.quota.release(file.truncate(0)?);
                     self.writing.insert(path, file);
                 }
                 sync_dir(&folder)?;
                 Given::Nothing
             }
             Step::Truncate { at, journal, data } => {
-                self.file(at, JOURNAL)?.truncate(*journal)?;
+                // The bytes cut off were measured with the store: they no longer count.
+                let mut cut = self.file(at, JOURNAL)?.truncate(*journal)?;
                 if let Some(data) = data {
-                    self.file(at, DATA)?.truncate(*data)?;
+                    cut += self.file(at, DATA)?.truncate(*data)?;
                 }
+                self.quota.release(cut);
                 Given::Nothing
             }
             Step::WritePiece { at, kind } => {
@@ -248,7 +253,7 @@ impl Host {
         let path = self.folder(at)?.join(name);
         if !self.writing.contains_key(&path) {
             self.reading.remove(&path);
-            let file = AppendFile::open(&path, false)?;
+            let file = AppendFile::open(&path)?;
             self.writing.insert(path.clone(), file);
         }
         Ok(self.writing.get_mut(&path).expect("opened above"))
@@ -398,7 +403,8 @@ impl ProjectFiles {
 
     /// The branches left `running` that no writer holds (their lock is free) become `interrupted`,
     /// with their Runs (`Procedure::recover`), as the local and VM servers do when they start;
-    /// their heads stay.
+    /// their heads stay. A Project whose record cannot be read is left as it is, as a Run whose
+    /// branches cannot be listed (`ProjectFiles::project_ids`).
     /// Returns them as `(project, run, branch)`.
     pub fn recover_interrupted(&self) -> Result<Vec<(String, String, String)>> {
         let mut host = Host::of_store(self)?;

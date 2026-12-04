@@ -199,7 +199,8 @@ pub trait LlmLink {
     }
 
     /// The answer to `task`. An error stops the tick (a replay that does not match, a budget
-    /// policy that stops instead of falling back).
+    /// policy that stops instead of falling back, a reply that is not one), whatever its class
+    /// (`llm_runtime::Runtime::ask`).
     fn complete(&mut self, task: &Task) -> Result<Reply>;
 }
 

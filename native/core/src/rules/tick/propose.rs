@@ -211,6 +211,23 @@ pub fn router<C: WorldCell, H: Host, R: RunCell>(tick: &mut Tick<'_, C, H, R>, w
     tick.on_run(|run| run.routes.keep(which, epoch, router))
 }
 
+/// The people's router of the space as it is now, kept where the Run holds none of this epoch: for
+/// a dispatch about to change the space (`dispatch::run`, #664). What the tables give no router of
+/// is left for whoever asks a route (`router`), which raises it there.
+pub fn hold_people_router<C: WorldCell, H: Host, R: RunCell>(tick: &mut Tick<'_, C, H, R>) -> std::result::Result<(), H::Error> {
+    let (kept, epoch) = tick.on_run(|run| (run.routes.get(Which::People), run.routes.epoch()))?;
+    if kept.is_some() {
+        return Ok(());
+    }
+    let Ok(capacities) = tick.on_run(|run| run.config.route_capacities().cloned())? else {
+        return Ok(());
+    };
+    if let Ok(people) = tick.cell.with(|world| travel::people_router_of(world, &capacities)).map_err(H::Error::from)? {
+        tick.on_run(|run| run.routes.keep(Which::People, epoch, people))?;
+    }
+    Ok(())
+}
+
 /// A refusal as the `Error::Refused` of `label`; any other error as it is.
 pub fn refused<E: crate::host::HostFailure + From<Error>>(label: &'static str, error: E) -> E {
     match is_refusal(&error) {

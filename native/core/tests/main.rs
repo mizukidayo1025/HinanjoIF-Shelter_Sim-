@@ -94,6 +94,7 @@ mod scenario_population;
 mod scenario_request;
 mod scenario_text;
 mod service;
+mod service_capacity;
 mod service_rules;
 mod social_interaction_texts;
 mod social_network_rows;

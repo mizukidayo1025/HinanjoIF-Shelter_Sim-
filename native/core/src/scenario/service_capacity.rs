@@ -133,9 +133,8 @@ impl Scenario<'_> {
             Some(value) => int(value)?,
         };
         let id = string(need(facility, "id")?)?;
-        let surveyed = get(self.configs, "movement_model").is_some()
-            && matches!(get(self.configs, "facility_geometry"), Some(geometry @ V::Map(_))
-                if matches!(get(geometry, "facility_points"), Some(V::Map(points)) if points.contains_key(id)));
+        let surveyed = matches!(get(self.configs, "facility_geometry"), Some(geometry @ V::Map(_))
+            if matches!(get(geometry, "facility_points"), Some(V::Map(points)) if points.contains_key(id)));
         Ok(if surveyed { units.min(1) } else { units })
     }
 

@@ -69,9 +69,9 @@ def compare_runs(
     before, after = side(baseline), side(candidate)
     if set(before) != set(after) or not before:
         raise ValueError("same paired seeds required")
-    pairs = []
-    finals: dict[str, list[dict[str, Any]]] = {"baseline": [], "candidate": []}
-    names: list[str] | None = None
+    # Each pair's KPI rows are read once: the metrics of its last common row and the first
+    # common minute each of them differs. The metrics compared are those every pair has (#739).
+    measured = []
     for seed in sorted(before):
         left, right = before[seed], after[seed]
         if left["input_hash"] != right["input_hash"]:
@@ -90,33 +90,57 @@ def compare_runs(
         common = sorted(set(rows[0]) & set(rows[1]))
         if not common:
             raise ValueError("paired branches have no common KPI row")
-        if names is None:
-            available = set(rows[0][common[-1]]) & set(rows[1][common[-1]])
-            names = sorted(available) if metrics is None else list(metrics)
-            unknown = [name for name in names if name not in available]
-            if unknown:
-                raise ValueError(f"unknown metric: {', '.join(unknown)}")
-        divergence = None
-        for minute in common:
-            changed = [name for name in names if rows[0][minute][name] != rows[1][minute][name]]
-            if changed:
-                divergence = {"minute": minute, "metrics": changed}
-                break
         last = common[-1]
+        available = set(rows[0][last]) & set(rows[1][last])
+        changes: dict[str, int] = {}
+        for minute in common:
+            for name in available - changes.keys():
+                if rows[0][minute].get(name) != rows[1][minute].get(name):
+                    changes[name] = minute
+        measured.append(
+            {
+                "seed": seed,
+                "baseline": left,
+                "candidate": right,
+                "common_range": [start, end],
+                "final_minute": last,
+                "available": available,
+                "changes": changes,
+                "finals": (rows[0][last], rows[1][last]),
+            }
+        )
+    available = set.intersection(*(pair["available"] for pair in measured))
+    names = sorted(available) if metrics is None else list(metrics)
+    unknown = [name for name in names if name not in available]
+    if unknown:
+        raise ValueError(f"unknown metric: {', '.join(unknown)}")
+    pairs = []
+    finals: dict[str, list[dict[str, Any]]] = {"baseline": [], "candidate": []}
+    for pair in measured:
+        seed, left, right = pair["seed"], pair["baseline"], pair["candidate"]
+        changes, (first, second) = pair["changes"], pair["finals"]
+        changed_at = [changes[name] for name in names if name in changes]
+        divergence = None
+        if changed_at:
+            minute = min(changed_at)
+            divergence = {
+                "minute": minute,
+                "metrics": [name for name in names if changes.get(name) == minute],
+            }
         final = {
             name: {
-                "baseline": rows[0][last][name],
-                "candidate": rows[1][last][name],
-                "delta": rows[1][last][name] - rows[0][last][name],
+                "baseline": first[name],
+                "candidate": second[name],
+                "delta": second[name] - first[name],
             }
             for name in names
         }
-        for key, each, values in (("baseline", left, rows[0]), ("candidate", right, rows[1])):
+        for key, each, values in (("baseline", left, first), ("candidate", right, second)):
             finals[key].append(
                 {
                     "seed": seed,
                     "input_hash": each["input_hash"],
-                    "metrics": {name: values[last][name] for name in names},
+                    "metrics": {name: values[name] for name in names},
                 }
             )
         pairs.append(
@@ -124,8 +148,8 @@ def compare_runs(
                 "seed": seed,
                 "baseline": left,
                 "candidate": right,
-                "common_range": [start, end],
-                "final_minute": last,
+                "common_range": pair["common_range"],
+                "final_minute": pair["final_minute"],
                 "first_divergence": divergence,
                 "final_metrics": final,
             }
@@ -135,7 +159,7 @@ def compare_runs(
         "project_id": project_id,
         "pairs": pairs,
         "paired_summary": [
-            paired_summary(finals["baseline"], finals["candidate"], name) for name in names or []
+            paired_summary(finals["baseline"], finals["candidate"], name) for name in names
         ],
         "limits": (
             "Differences of the simulator's metric records for the chosen seeds; not a "

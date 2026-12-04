@@ -100,7 +100,7 @@ fallbackしたtaskはruleの既定値で進むため、その分の結果はoffl
 
 fallbackの理由はoutcome別（max_api_calls、shared_allowance_unavailable、invalid_outputなど）、error_kind別、prompt版別に数えます。集計の表示先は次のとおりです。
 
-- sheltersim runの出力JSONのllm_status（RunのLLMの利用記録〔`GET …/runs/{run}/usage`〕の`outcomes`。offlineのRunは`not_requested`）。degradedまたはall_fallbackのときはstderrに1行の警告を出します。終了codeは0のままです。
+- sheltersim runの出力JSONのllm_status（Branch `main`の`GET …/runs/{run}/branches/main/llm-status`の`outcomes`。offlineのRunは`not_requested`。#736より前は、`outcomes`のないRunの利用記録〔`GET …/runs/{run}/usage`〕を読んでいたため、いつも`not_requested`でした）。degradedまたはall_fallbackのときはstderrに1行の警告を出します。終了codeは0のままです。
 - Project Branchは GET /api/v1/projects/{project}/runs/{run}/branches/{branch}/llm-status。LLMで計算したRun（`runs/{run}/llm.json`のmodeが`offline`でないもの）は、保存したRunのLLMのテープ（形式v7の`llm_tape`の部品）の項目を、読み取り時に同じ規則で集計します（#463）。テープにはerror_kindがないので、`fallback_by_error_kind`はoutcome別と同じ数です。forkしたchild Branchの値には、fork前に親から引き継いだ項目も含みます。LLMなしのRunとブラウザー版は、何も問い合わせていない形（`mode: "offline"`、`not_requested`）を返します。
 
 受理したresponse tapeはstate/input hash、model、prompt、schema版に結び付きます。tickの中の問い合わせのテープは、保存したRunの`llm_tape`の部品に保存します。過去seekは記録結果を使い、暗黙にProviderを呼びません。Branch stateが変わった場合、異なるinputにresponseを再利用しません。

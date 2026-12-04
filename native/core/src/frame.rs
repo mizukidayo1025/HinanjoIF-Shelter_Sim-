@@ -44,7 +44,7 @@ use crate::rules::zone_environment::{self, ZoneInputs};
 use crate::state::agent_dynamics::AgentDynamicsRow;
 use crate::state::body_state::BodyRow;
 use crate::state::facility_queues::QueuesRow;
-use crate::state::information::InformationRow;
+use crate::state::information::{BeliefRow, InformationRow};
 use crate::state::movement::{MovementRow, Position};
 use crate::state::shared_operations::SharedOperationsRow;
 use crate::state::staff_dynamics::StaffDynamicsRow;
@@ -79,7 +79,8 @@ const SOCIAL_SCAN_LIMIT: usize = 5000;
 const SOCIAL_LIMIT: usize = 200;
 /// The newest records a frame lists (`EventLog.recent(100)`).
 const RECENT_EVENTS: usize = 100;
-/// How many interactions and beliefs a person shows.
+/// How many interactions and beliefs a person shows: the newest interactions, and the first
+/// beliefs by message ID.
 const DIALOGUE_LIMIT: usize = 20;
 const BELIEF_LIMIT: usize = 16;
 /// The squared distance within which a person lies in a bed (0.75 m).
@@ -1025,8 +1026,13 @@ fn person_entry(inputs: PersonInputs<'_, '_>, id: &&Arc<str>, agent: &AgentRow) 
     }
     let beliefs = match information.as_ref().and_then(|information| information.beliefs.get(*id)) {
         Some(beliefs) => {
+            // The first by message ID, whatever order the row holds them in: a Run that computed
+            // its way here holds them as the person heard them, a Run restored at a saved point as
+            // the saved document has them (#623).
+            let mut held: Vec<(&Arc<str>, &BeliefRow)> = beliefs.iter().collect();
+            held.sort_by(|first, second| first.0.as_bytes().cmp(second.0.as_bytes()));
             let mut kept = Map::new();
-            for (key, belief) in beliefs.iter().take(BELIEF_LIMIT) {
+            for (key, belief) in held.into_iter().take(BELIEF_LIMIT) {
                 kept.insert(key.clone(), field(belief)?);
             }
             V::Map(kept)

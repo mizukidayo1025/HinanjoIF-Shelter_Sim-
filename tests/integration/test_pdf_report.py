@@ -33,7 +33,7 @@ from sheltersim.web.projects import ProjectAPI, answers
 END = 30
 FORK_MINUTE = 10
 # The sha256 of the report's data as canonical JSON, and the cache key of the analysis task.
-DATA_SHA256 = "e54238a34ce4a0213f04743db09b755f9f77fc33b91e049c9e647b20cbc26598"
+DATA_SHA256 = "4435334ff4d5e24d958274013e06b4a70469d72862c308729b6574baea4dfdf6"
 ANALYSIS_KEY = "110356fa4ffb7f6fbe161238a43ad3eee121abf54df15801c69197b837596bc2"
 
 

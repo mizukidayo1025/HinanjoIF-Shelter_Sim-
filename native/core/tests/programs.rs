@@ -206,3 +206,55 @@ fn the_catalog_lists_what_the_core_schedules_with_the_ranges_it_checks() {
     }
     assert_eq!(bounds, 4 * 5);
 }
+
+/// The working units of a facility of the world now.
+fn working_units(run: &PlainRun, facility_id: &str) -> i64 {
+    run.loaded.cell.with(|world| world.rows().unwrap().facilities.get(facility_id).unwrap().working_units).unwrap()
+}
+
+/// A `facility_outage` whose `end_minute` is the Run's duration lasts to the end of the Run (#622):
+/// `validate` gives no issues, so `schedule` writes it, with its start event only, as an expiry at
+/// the duration would be outside the Run. The facility's units stay down to the end. One that ends
+/// a minute sooner has its expiry event too, and the units are back at the end.
+#[test]
+fn a_facility_outage_to_the_end_of_the_run_is_scheduled_without_an_expiry_event() {
+    let fixture: Value = serde_json::from_slice(&read("programs")).unwrap();
+    let bytes = read(fixture["files"]["generated"].as_str().unwrap());
+    let program = |end: i64| {
+        let program = json!({
+            "schema_version": 1,
+            "program_id": format!("outage-to-{end}"),
+            "narrative": "toilet outage",
+            "source_text": "toilet outage",
+            "simulation_start_minute": 0,
+            "effects": [{
+                "effect_id": "effect-1",
+                "op": "facility_outage",
+                "target_selector": {"kind": "facility", "target_id": "toilet_01"},
+                "start_minute": 30,
+                "end_minute": end,
+                "parameters": {"units": 1},
+                "units": "facility_unit",
+                "source_id": "screen-builder-v1",
+                "policy_dependencies": ["facility_capacity"],
+                "reversible": true,
+            }],
+            "support_mode": "native",
+            "compiler_provenance": {"compiler_kind": "manual", "compiler_version": "screen-builder-v1"},
+        });
+        EffectProgram::of_json(&serde_json::to_vec(&program).unwrap()).unwrap()
+    };
+    let duration = PlainRun::of_worlds_json(&bytes, "generated").unwrap().duration().unwrap();
+    for (end, events, restored) in [(duration - 1, 2, true), (duration, 1, false)] {
+        let mut run = PlainRun::of_worlds_json(&bytes, "generated").unwrap();
+        let before = working_units(&run, "toilet_01");
+        let program = program(end);
+        assert_eq!(run.validate_effect_program(&program).unwrap(), Vec::<String>::new(), "end_minute {end}");
+        let receipt = run.apply_effect_program(&program).unwrap_or_else(|error| panic!("end_minute {end}: {error:?}"));
+        assert_eq!(receipt.event_ids.len(), events, "end_minute {end}");
+        run_to(&mut run, 31);
+        assert_eq!(working_units(&run, "toilet_01"), before - 1, "end_minute {end}: after the start");
+        run_to(&mut run, duration);
+        assert_eq!(working_units(&run, "toilet_01"), if restored { before } else { before - 1 }, "end_minute {end}: at the end");
+    }
+}

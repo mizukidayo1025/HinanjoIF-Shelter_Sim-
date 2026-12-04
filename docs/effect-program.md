@@ -40,7 +40,7 @@ zone_environment_v1は任意設定で、既存Zoneに限定されます。編集
 
 `program::validate`（WASMの`Simulation.validateEffectProgram`）は、対象、parameter、単位、導入済みPolicy、時刻、効果数、queue上限、guard対象、使用中設備、effect間の競合を、世界を変えずに確かめ、問題を文の並びで返します。
 
-`program::schedule`（`PlainRun::apply_effect_program`、WASMの`Simulation.applyEffectProgram`）は確かめをやり直し、問題があれば世界を変えずに`EffectProgram could not be scheduled: …`の誤りにします。問題がなければ、programの記録（`effect_program_v1`の名前空間）と開始・期限eventを世界に書きます。途中で誤りになったときは、書く前の世界に戻します。書いた後の世界全体の検証（#250のE6）はしません。受領（`program::Receipt`）はprogram hashと予定したevent IDを持ち、分岐の子の保存したRunの`fork`の行に残ります。
+`program::schedule`（`PlainRun::apply_effect_program`、WASMの`Simulation.applyEffectProgram`）は確かめをやり直し、問題があれば世界を変えずに`EffectProgram could not be scheduled: …`の誤りにします。問題がなければ、programの記録（`effect_program_v1`の名前空間）と開始・期限eventを世界に書きます。`end_minute`はRunの長さ（duration）まで入れられます。durationちょうどの`facility_outage`と`water_outage`は、Runの終わりまで続くものとして予定し、期限eventは作りません（eventはRunの中の分にしか予定できないため。`facility_outage`は#622から）。途中で誤りになったときは、書く前の世界に戻します。書いた後の世界全体の検証（#250のE6）はしません。受領（`program::Receipt`）はprogram hashと予定したevent IDを持ち、分岐の子の保存したRunの`fork`の行に残ります。
 
 ## 保存した点からのBranch
 

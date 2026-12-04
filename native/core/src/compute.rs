@@ -19,7 +19,8 @@
 //!   saved point (at the end the "world" and "end" lines too), and move the branch's record to
 //!   that line (`running` until the computation ends). It is `Done` at the target (`paused`), at
 //!   the clock's end (`completed`) or once stopped. The record is written after the lines it names
-//!   are flushed: the record is the commit.
+//!   are flushed: the record is the commit. A target outside what is left to compute is refused
+//!   (`OUT_OF_RANGE`) before the cut, so the refusal changes no file (#624).
 //! - `fork`: a child branch made from its parent at a minute with an EffectProgram: the parent's
 //!   Run there (checked against the state the preview saw), the program applied, the child's
 //!   stored Run (reading the parent's pieces up to the line the parent's Run was restored from) and
@@ -1028,12 +1029,22 @@ impl Procedure {
         Ok(Some(self.next_child()))
     }
 
-    /// `Phase::GoJournal`: the journal is cut back to the branch's head.
+    /// `Phase::GoJournal`: the target is checked against what is left to compute, then the journal
+    /// is cut back to the branch's head.
     fn on_go_journal(&mut self, given: Option<Given>) -> Answer<Option<Step>> {
         self.journal_bytes = Self::text(given)?.unwrap_or_default();
         let journal = Journal::parse(&self.journal_bytes)?;
         let hash = self.record.checkpoint_hash.clone().expect("checked");
         let cut = journal.cut(&hash, self.kept_through)?;
+        // Refused before anything is cut (#624): the lines after the head of a branch computed to
+        // its end are its questions' turns, and a refusal leaves the files as they are.
+        let duration = journal.duration()?;
+        let computed = self.record.computed_until.unwrap_or(self.record.fork_minute);
+        if !(computed < self.target && self.target <= duration) {
+            return Err(refused(OUT_OF_RANGE));
+        }
+        self.duration = duration;
+        self.save_every = journal.run()?.save_every;
         self.writer = RunWriter::after(&journal, cut.head.index)?;
         self.head = Some(cut.head);
         self.head_hash = hash;
@@ -1406,18 +1417,7 @@ impl Procedure {
             return Ok(Some(Step::Journal(self.at.of(&parent))));
         }
         let minute = match then {
-            Then::GoOn => {
-                let leaf = self.chain().leaf();
-                let duration = leaf.duration()?;
-                let save_every = leaf.run()?.save_every;
-                let computed = self.record.computed_until.unwrap_or(self.record.fork_minute);
-                if !(computed < self.target && self.target <= duration) {
-                    return Err(refused(OUT_OF_RANGE));
-                }
-                self.duration = duration;
-                self.save_every = save_every;
-                self.head.expect("the head").minute
-            }
+            Then::GoOn => self.head.expect("the head").minute,
             Then::Fork => self.fork.as_ref().expect("a fork").minute,
         };
         // The Run is linked as its stored Run says it was (`Seeker`); one of format v6, which does

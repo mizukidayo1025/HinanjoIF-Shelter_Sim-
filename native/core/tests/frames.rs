@@ -129,3 +129,117 @@ fn a_frame_s_recent_toilet_wait_is_the_history_s_of_the_tick_before() {
     // Past 24 hours the window leaves out the first day's waits.
     assert!(differed);
 }
+
+/// A frame of a minute is the same whether the Run computed its way to that minute or was restored
+/// at a saved point of it (#623): the two worlds have the same digest, so their frames are the
+/// same bytes. A person's `beliefs` in the frame are at most 16, and the two Runs hold the person's
+/// beliefs in different orders: the computing Run in the order the person heard the claims, the
+/// restored one in the saved document's (sorted by message ID). With more than 16 beliefs, heard
+/// out of ID order, the frame shows the same 16 on both: the first by message ID.
+#[test]
+fn a_frame_s_beliefs_are_the_same_on_the_run_and_on_its_restored_saved_point() {
+    use sheltersim_core::archive::Restore;
+    use sheltersim_core::state::information::{BeliefRow, InformationRow, MessageRow, NAME};
+    use sheltersim_core::world::WorldCell;
+    use std::sync::Arc;
+
+    let entry = PlainRun::entry_of_worlds_json(&read("tick_core"), "generated").unwrap();
+    let mut run = PlainRun::of_entry(&entry).unwrap();
+    run_to(&mut run, 30);
+    // After the last tick's transaction, one person heard 20 claims, m-19 first and m-00 last: the
+    // rules append each new belief to the person's map (`rules::information_events`), in the order
+    // heard.
+    run.loaded
+        .cell
+        .with(|world| {
+            let (person, zone) = {
+                let row = world.row::<InformationRow>(NAME).unwrap();
+                let person = row.beliefs.keys().next().unwrap().clone();
+                let zone = world.rows().unwrap().agents.get(&*person).unwrap().zone_id.clone();
+                (person, zone)
+            };
+            let mut row = world.row_mut::<InformationRow>(NAME).unwrap();
+            for index in (0..20).rev() {
+                let id: Arc<str> = Arc::from(format!("m-{index:02}"));
+                row.messages.insert(
+                    id.clone(),
+                    MessageRow {
+                        id: id.clone(),
+                        truth_status: Arc::from("unknown"),
+                        source_id: Arc::from("rumor"),
+                        zone_id: zone.clone(),
+                        time: 29,
+                        origin_event_id: Arc::from(format!("ev-{index:02}")),
+                        origin_agent_id: person.clone(),
+                    },
+                );
+                row.beliefs.get_mut(&*person).unwrap().insert(
+                    id.clone(),
+                    BeliefRow {
+                        message_id: id.clone(),
+                        belief: Arc::from("heard"),
+                        source: Arc::from("rumor"),
+                        last_contact: 29,
+                        last_event_id: Arc::from(format!("ev-{index:02}")),
+                        exposed: true,
+                        belief_strength: 0.5,
+                        share_propensity: 0.5,
+                        correction_exposed: false,
+                        correction_accepted: false,
+                        ever_misbelieved: false,
+                        ever_forgotten: false,
+                        last_correction_accepted: false,
+                    },
+                );
+            }
+        })
+        .unwrap();
+    let computed = run.frame(&request(30, StateHash::Digest)).unwrap();
+
+    // The same Run restored at its saved point of minute 30.
+    run.seal_stores().unwrap();
+    let point = run.saved_point().unwrap().to_bytes();
+    let mut restore = Restore::new(&point).unwrap();
+    let mut tables = Vec::new();
+    run.loaded
+        .cell
+        .with(|world| {
+            let log = world.log().unwrap();
+            let (packer, blocks) = log.packed_store().unwrap();
+            packer.write_tables(0, 0, &mut tables);
+            restore.read_log_tables(&tables).unwrap();
+            for block in blocks.blocks() {
+                if restore.log_needed() {
+                    restore.read_log_block(block).unwrap();
+                }
+            }
+        })
+        .unwrap();
+    let (packer, blocks) = run.host.samples.store();
+    let mut sample_tables = Vec::new();
+    packer.write_tables(0, 0, &mut sample_tables);
+    restore.read_sample_tables(&sample_tables).unwrap();
+    for block in blocks.blocks() {
+        if restore.samples_needed() {
+            restore.read_sample_block(block).unwrap();
+        }
+    }
+    let mut restored = PlainRun::restore(entry, restore).unwrap();
+    assert_eq!(restored.state_digest().unwrap(), run.state_digest().unwrap());
+    let again = restored.frame(&request(30, StateHash::Digest)).unwrap();
+
+    let beliefs = |frame: &[u8]| -> Vec<Vec<String>> {
+        let frame: Value = serde_json::from_slice(frame).unwrap();
+        frame["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|person| person["beliefs"].as_object().unwrap().keys().cloned().collect())
+            .filter(|keys: &Vec<String>| !keys.is_empty())
+            .collect()
+    };
+    let first: Vec<String> = (0..16).map(|index| format!("m-{index:02}")).collect();
+    assert_eq!(beliefs(&computed), [first], "the frame's beliefs on the computing Run");
+    assert_eq!(beliefs(&computed), beliefs(&again), "the frame's beliefs: computing Run (left), restored Run (right)");
+    assert_eq!(sha256_hex(&computed), sha256_hex(&again));
+}

@@ -498,7 +498,8 @@ const PSYCHOLOGY: [(&str, Option<f64>); 21] = [
     ("high_distress_threshold", None),
 ];
 
-/// The operators whose parameters' source is their section's `source_id`, by section.
+/// The operators whose parameters' source is their section's `source_id`, by section (the
+/// model's own when the section has none).
 const SECTION_SOURCED: [(&str, &str); 5] = [
     ("resource-service-v1", "resource_service"),
     ("toilet-service-uniform-v1", "toilet_service"),
@@ -602,8 +603,12 @@ fn parameter_catalog(configs: &IndexMap<Arc<str>, V>, selection: &crate::config:
                 Some(source) => source,
                 None => assumption(model_id)?,
             };
+            // A section without its own source keeps the model's assumption, as the config's
+            // defaults do (#731).
             if let Some((_, section)) = SECTION_SOURCED.iter().find(|(model, _)| *model == &**model_id) {
-                source = configs.get(*section).and_then(|config| member(config, "source_id")).cloned().ok_or_else(|| Error::Key("source_id".into()))?;
+                if let Some(own) = configs.get(*section).and_then(|config| member(config, "source_id")) {
+                    source = own.clone();
+                }
             }
             let upper = if &*path == "staff.support_fairness_minutes" {
                 section_map(configs, "staff").get("unresolved_after_minutes").cloned().unwrap_or(V::Int(90))

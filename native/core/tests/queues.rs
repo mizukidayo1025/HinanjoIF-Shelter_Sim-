@@ -11,6 +11,7 @@ use sheltersim_core::entities::{Activity, AgentRow, Entities, FacilityRow, Mobil
 use sheltersim_core::error::Error;
 use sheltersim_core::events::log::EventLog;
 use sheltersim_core::events::queue::Queue;
+use sheltersim_core::events::writer::WriteResult;
 use sheltersim_core::geometry::{zone_center, Geo, Pt, ServicePoint, Zone};
 use sheltersim_core::row::{IdMap, ValueRow};
 use sheltersim_core::rules::facility_queues as fifo;
@@ -480,6 +481,22 @@ fn queue_of(world: &World) -> Vec<Arc<str>> {
     world.rows().unwrap().facilities.get(TOILET).unwrap().queue_agent_ids.clone()
 }
 
+/// The `facility_queue_abandon` events a preparing kernel that is done gives back: the ID and the
+/// person of each (`"id person"`), in order.
+fn abandoned(done: WriteResult<Prepared>) -> Vec<String> {
+    let Ok(Prepared::Done(rows)) = done else {
+        panic!("not done: {done:?}");
+    };
+    rows.iter()
+        .map(|row| {
+            assert_eq!(&*row.event_type, "facility_queue_abandon");
+            let V::Map(payload) = &row.payload else { panic!("{row:?}") };
+            let Some(V::Str(agent_id)) = payload.get("agent_id") else { panic!("{row:?}") };
+            format!("{} {agent_id}", row.event_id)
+        })
+        .collect()
+}
+
 #[test]
 fn the_need_weighted_policy_orders_by_need_then_start_then_place() {
     let mut world = world([0.1, 0.9, 0.5], 10);
@@ -488,7 +505,7 @@ fn the_need_weighted_policy_orders_by_need_then_start_then_place() {
     assert_eq!(queues::queued_kind(&world, "none", false), Ok(None));
     written(&mut world);
     let done = queues::prepare(&world, TOILET, &prepare(need_weighted(), 10, Held::Held), None);
-    assert_eq!(done, Ok(Prepared::Done));
+    assert_eq!(done, Ok(Prepared::Done(Vec::new())));
     assert_eq!(queue_of(&world), [text("a2"), text("a3"), text("a1")]);
     // The facility's row alone was written: no slot.
     assert!(written(&mut world).is_empty());
@@ -541,7 +558,8 @@ fn someone_past_their_limit_gives_up_with_their_events_and_counts() {
     written(&mut world);
     let model = Ok(MovementModel::default());
     let leave = LeaveInputs { has_geometry: false, model: &model, geo: None, metric_state_held: true };
-    assert_eq!(queues::prepare(&world, TOILET, &call, Some(&leave)), Ok(Prepared::Done));
+    // It gives back the abandoning it recorded, for the tick to close the action it ends (#633).
+    assert_eq!(abandoned(queues::prepare(&world, TOILET, &call, Some(&leave))), ["facility-queue-abandon-10 a1"]);
     assert_eq!(queue_of(&world), [text("a2"), text("a3")]);
     let rows = world.rows().unwrap();
     assert!(rows.active_tasks.get("t1").is_none());
@@ -562,14 +580,17 @@ fn everyone_leaves_the_queue_of_a_facility_out_of_service_whatever_the_policy_an
         // Needs past the threshold, waits under the limit: nobody would give up.
         let world = world([0.9, 0.9, 0.9], 10);
         let call = prepare(policy.clone(), 10, Held::Absent);
-        assert_eq!(queues::prepare(&world, TOILET, &call, None), Ok(Prepared::Done));
+        assert_eq!(queues::prepare(&world, TOILET, &call, None), Ok(Prepared::Done(Vec::new())));
         assert_eq!(queue_of(&world), [text("a1"), text("a2"), text("a3")]);
 
         world.rows_mut().unwrap().facilities.get_mut(TOILET).unwrap().working_units = 0;
         assert_eq!(queues::prepare(&world, TOILET, &call, None), Ok(Prepared::NeedsLeaveInputs));
         let model = Ok(MovementModel::default());
         let leave = LeaveInputs { has_geometry: false, model: &model, geo: None, metric_state_held: true };
-        assert_eq!(queues::prepare(&world, TOILET, &call, Some(&leave)), Ok(Prepared::Done));
+        assert_eq!(
+            abandoned(queues::prepare(&world, TOILET, &call, Some(&leave))),
+            ["facility-queue-abandon-10 a1", "facility-queue-abandon-11 a2", "facility-queue-abandon-12 a3"]
+        );
         assert!(queue_of(&world).is_empty());
         let retry = match policy {
             QueuePolicy::NeedWeighted { retry, .. } => retry,
@@ -608,13 +629,13 @@ fn everyone_leaves_an_independent_queue_of_a_facility_out_of_service() {
         .unwrap();
     let mut call = prepare(need_weighted(), 10, Held::Absent);
     call.queues = Held::Held;
-    assert_eq!(queues::prepare_independent(&world, "q-left", TOILET, &call, None), Ok(Prepared::Done));
+    assert_eq!(queues::prepare_independent(&world, "q-left", TOILET, &call, None), Ok(Prepared::Done(Vec::new())));
 
     world.rows_mut().unwrap().facilities.get_mut(TOILET).unwrap().working_units = 0;
     assert_eq!(queues::prepare_independent(&world, "q-left", TOILET, &call, None), Ok(Prepared::NeedsLeaveInputs));
     let model = Ok(MovementModel::default());
     let leave = LeaveInputs { has_geometry: false, model: &model, geo: Some(&geo), metric_state_held: true };
-    assert_eq!(queues::prepare_independent(&world, "q-left", TOILET, &call, Some(&leave)), Ok(Prepared::Done));
+    assert_eq!(abandoned(queues::prepare_independent(&world, "q-left", TOILET, &call, Some(&leave))), ["facility-queue-abandon-10 a1"]);
     // a1 left; a2 and a3, in no independent queue, are left alone by this queue's rule.
     assert_eq!(queue_of(&world), [text("a2"), text("a3")]);
     let row = fifo::queues(&world, &Held::Held).unwrap().unwrap();
@@ -663,7 +684,7 @@ fn the_walk_back_from_the_queue_of_a_facility_out_of_service_names_that_model() 
     let geo = geo();
     let model = Ok(MovementModel::default());
     let leave = LeaveInputs { has_geometry: true, model: &model, geo: Some(&geo), metric_state_held: true };
-    assert_eq!(queues::prepare(&world, TOILET, &call, Some(&leave)), Ok(Prepared::Done));
+    assert!(matches!(queues::prepare(&world, TOILET, &call, Some(&leave)), Ok(Prepared::Done(_))));
     let log = world.log().unwrap();
     let records: Vec<serde_json::Value> = (0..log.len()).map(|index| serde_json::from_slice(log.written(index).unwrap()).unwrap()).collect();
     drop(log);

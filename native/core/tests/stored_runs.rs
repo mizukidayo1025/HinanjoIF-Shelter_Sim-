@@ -360,8 +360,9 @@ fn a_line_says_how_the_run_is_linked_from_it_on() {
 #[test]
 fn a_run_of_format_v6_is_read_as_it_is() {
     let bytes = journal_bytes("computed_v6");
-    // The sha256 `runs.json` held for `computed` while the fixtures were of format v6.
-    assert_eq!(sha256_hex(&bytes), "73cfe1c92094d3a672fa0f10bab8527d13e2c8b5b91566e2b5702554fdda9135");
+    // The sha256 `runs.json` held for `computed` while the fixtures were of format v6, but for the
+    // engine's version in the "run" line, written again with each version since (8, #633).
+    assert_eq!(sha256_hex(&bytes), "5b9303bdf07c0aed7aa270853292b127bebefa4144cd7e1ecf4ab1020a3e7f1a");
     let v6 = Journal::parse(&bytes).unwrap();
     let run = v6.run().unwrap();
     assert_eq!((run.format, run.keeps_link()), (FORMAT_V6, false));

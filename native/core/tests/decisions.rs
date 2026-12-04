@@ -601,3 +601,52 @@ fn the_lifecycle_and_the_memory_change_nothing_unless_asked() {
     );
     assert_eq!(payload["target_id"], json!("X"));
 }
+
+/// A2's `care_family` over 2000 seeds of the draw, in the world with this `population_context_v1`
+/// (none for None): how often it is eligible, and the target of each one chosen. A2 and A3 are of
+/// the same group and zone, with no care links between them, and A3's pressure is 0.9.
+fn care_family_of_a2(context: Option<Value>) -> (usize, Vec<Option<String>>) {
+    let mut world = world();
+    if let Some(context) = context {
+        add_value(&mut world, "population_context_v1", Place::Namespace, context);
+    }
+    let data = view_of(&world);
+    let a2 = data.agents.iter().position(|agent| &*agent.id == "A2").unwrap();
+    let behavior = behavior_of("utility");
+    let scoring = behavior::scoring_of(&behavior).map_err(|_| "the policy").unwrap();
+    let mut eligible = 0;
+    let mut chosen = Vec::new();
+    for seed in 0..2000 {
+        let proposals = behavior::due(&data, &scoring, &seed.to_string(), text(&"0".repeat(64))).map_err(|_| "a refusal").unwrap().unwrap();
+        let proposal = proposals.iter().find(|proposal| proposal.index == a2).unwrap();
+        let care = proposal.outcome.candidates.iter().find(|item| item.action.value() == "care_family").unwrap();
+        eligible += usize::from(care.eligible);
+        if proposal.outcome.action.value() == "care_family" {
+            chosen.push(proposal.outcome.target.map(|target| data.agents[target].id.to_string()));
+        }
+    }
+    (eligible, chosen)
+}
+
+/// A chosen `care_family` has someone to care for: the candidates and the target read the same
+/// family (#634). With no context in the world, the group is the family: A2 can choose
+/// `care_family`, and each one chosen is for A3. Where A3 alone has a context, which names nobody
+/// who cares for A3, the group says nothing more, whichever of the two has the context: the action
+/// is not eligible for A2. It was eligible and, chosen, had no target, so that the decision did
+/// nothing.
+#[test]
+fn a_chosen_care_family_has_someone_to_care_for() {
+    let (eligible, chosen) = care_family_of_a2(None);
+    assert_eq!(eligible, 2000);
+    assert!(!chosen.is_empty(), "care_family is never chosen for A2");
+    assert!(chosen.iter().all(|target| target.as_deref() == Some("A3")), "{chosen:?}");
+
+    let only_a3 = json!({"people": {"A3": {"household_id": "h1"}}});
+    assert_eq!(care_family_of_a2(Some(only_a3)), (0, Vec::new()));
+    // A3's context names A2 as a caregiver: the link is the family, and the target is A3.
+    let linked = json!({"people": {"A3": {"household_id": "h1", "caregiver_ids": ["A2"]}}});
+    let (eligible, chosen) = care_family_of_a2(Some(linked));
+    assert_eq!(eligible, 2000);
+    assert!(!chosen.is_empty(), "care_family is never chosen for A2");
+    assert!(chosen.iter().all(|target| target.as_deref() == Some("A3")), "{chosen:?}");
+}

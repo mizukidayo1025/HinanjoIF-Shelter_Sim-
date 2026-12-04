@@ -34,7 +34,7 @@ use crate::canonical::{state_digest_with, ListNode};
 use crate::entities::RequestStatus;
 use crate::error::{Error, Result};
 use crate::events::{EventKind, EventRow};
-use crate::host::Holding;
+use crate::host::{ErrorClass, Holding, HostFailure};
 use crate::llm::{self, check_answer, kept_text, tape_entry, Limits, LlmLink, Reply, Task, STAGE_RUNTIME};
 use crate::row::ValueRow;
 use crate::rules::information_events::OTHER_DOCUMENT;
@@ -97,7 +97,19 @@ impl Runtime {
 
     /// Asks the link, reads the answer against the task's schema (an answer that does not fit is
     /// the fallback, `invalid_output`), and keeps the tape's entry.
+    ///
+    /// An error keeps no entry, so it stops the tick whatever its class (`LlmLink::complete`): one a
+    /// rule's `except` would take for its own, as the `ValueError` of a reply that is not one
+    /// (`Reply::from_json`) is to `proposals::seek_after`, is the `RuntimeError` of its text. The Run
+    /// would else go on, with the attempt counted, as one its tape cannot answer again (#666).
     fn ask(&mut self, minute: i64, task: &Task) -> Result<(Reply, Value)> {
+        self.answered(minute, task).map_err(|error| match error.class() {
+            ErrorClass::Value | ErrorClass::Key | ErrorClass::Type => Error::Runtime(error.to_string()),
+            ErrorClass::Refused | ErrorClass::Other => error,
+        })
+    }
+
+    fn answered(&mut self, minute: i64, task: &Task) -> Result<(Reply, Value)> {
         let mut reply = self.link.complete(task)?;
         let answer = match (reply.fallback_used, check_answer(&reply.text, &task.output_schema)) {
             (false, Some(answer)) => answer,

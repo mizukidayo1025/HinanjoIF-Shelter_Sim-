@@ -398,6 +398,48 @@ fn a_links_error_stops_the_tick() {
     assert!(run.take_tape().is_empty());
 }
 
+/// A reply that is not one (a Python link's `complete` returning bytes that are not JSON) is the
+/// link's error and stops the tick as any other, also where the rule that asked takes a
+/// `ValueError` for a request turned down (`proposals::seek_after`, #666). The call keeps no tape
+/// entry, so a Run that went on would be one its tape cannot answer again: the Run stops with the
+/// request not counted as turned down, and its tape answers the ticks up to there again.
+#[test]
+fn a_reply_that_is_not_one_stops_the_tick() {
+    /// Answers as `Fake`, except the tasks of `task`, whose reply is the bytes `not json`.
+    struct Broken {
+        fake: Fake,
+        task: &'static str,
+    }
+    impl LlmLink for Broken {
+        fn complete(&mut self, task: &Task) -> Result<Reply> {
+            if task.task == self.task {
+                return Reply::from_json(b"not json");
+            }
+            self.fake.complete(task)
+        }
+    }
+    let rejected = |run: &PlainRun| {
+        run.loaded.cell.with(|world| sheltersim_core::rules::kit::metrics_of(world).unwrap().get("support_request_rejected_count").copied()).unwrap()
+    };
+    for broken in [llm::SOCIAL_SUPPORT_REQUEST, llm::SUPPORT_PRIORITY] {
+        let (fake, _) = Fake::new();
+        let mut run = run_of("generated");
+        run.set_llm(Box::new(Broken { fake, task: broken }), Limits::from_json(OPEN).unwrap()).unwrap();
+        let stopped = match run.advance(240) {
+            Err(stopped) => stopped,
+            Ok(ran) => panic!("{broken}: the Run went on for {ran} minutes; support_request_rejected_count = {:?}", rejected(&run)),
+        };
+        assert_eq!(stopped.error, Error::Runtime("an LLM link's reply: not JSON".to_owned()), "{broken}");
+        assert!(rejected(&run).is_none_or(|count| count == 0.0), "{broken}: {:?}", rejected(&run));
+        // The tape answers the same ticks again, and is asked past its end where the Run stopped.
+        let tape = run.take_tape();
+        let mut replayed = run_of("generated");
+        replayed.set_llm(Box::new(Replay::new(&tape, false).unwrap()), Limits::from_json(OPEN).unwrap()).unwrap();
+        let again = replayed.advance(240).unwrap_err();
+        assert_eq!((again.ran, again.minute, again.error.to_string()), (stopped.ran, stopped.minute, REPLAY_MISSING.to_owned()), "{broken}");
+    }
+}
+
 /// In-memory files of a stored Run, without compression.
 #[derive(Default)]
 struct Files {

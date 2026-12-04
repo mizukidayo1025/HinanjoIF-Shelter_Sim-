@@ -533,6 +533,10 @@ impl PlainRun {
         let loaded = Rc::new(load::loaded(entry)?);
         // The log holds its records in the binary form (#252): about a seventh of their JSON.
         loaded.cell.with(|world| world.log_mut().and_then(|mut log| log.pack_records()))??;
+        // The open actions the entry's log leaves, as `restore` makes them (#667): none at minute 0,
+        // some in a world taken in the middle of a Run.
+        let actions = loaded.cell.with(|world| world.log().and_then(|log| ActiveActions::of_log(&log)))??;
+        loaded.run.try_borrow_mut().map_err(|_| Error::unsupported("the Run is borrowed"))?.actions = actions;
         let host = PlainHost::new(entry, Rc::clone(&loaded))?;
         let rng_state = load::value(&entry["world"]["rng_state"])?;
         Ok(Self { loaded, host, stepping: Stepping::whole(), rng_state, log_node: RefCell::default() })

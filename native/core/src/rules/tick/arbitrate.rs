@@ -12,6 +12,7 @@ use crate::config::queues::{QueueConfig, QueuePolicy};
 use crate::config::{FaultClass, SectionId};
 use crate::error::Error;
 use crate::events::writer::{WriteError, WriteResult};
+use crate::events::EventRow;
 use crate::geometry::Geo;
 use crate::host::{Holding, Host};
 use crate::routes::Which;
@@ -20,7 +21,7 @@ use crate::rules::overlay::PLAN_UNREAD;
 use crate::rules::queues::{self, LeaveInputs, Prepare, Prepared, Walk};
 use crate::rules::staff::{self, Assigned, Full, Inputs, Operations, Routed, Service, Step as Resolver, Travel};
 use crate::rules::staff_operation_events::{self as operations, FORMULA_UNREAD, SNAPSHOTS, SNAPSHOT_PLAN_UNREAD};
-use crate::rules::{facility_queues as fifo, support};
+use crate::rules::{action_lifecycle, facility_queues as fifo, support};
 use crate::text::py_repr;
 use crate::world::{WorldCell, METRIC_STATE};
 
@@ -32,6 +33,8 @@ const OTHER_DOCUMENT: &str = "the world holds another document than the row's";
 const MOVEMENT: &str = "movement_v1";
 const QUEUES: &str = "facility_queues_v1";
 const SERVICE: &str = "resource_service_v1";
+/// The label of the kernel that closes an open action for an applied event.
+const COMPLETE_FOR_EVENT: &str = "action_lifecycle.complete_for_event";
 
 /// The arbitrate phase.
 pub fn arbitrate<C: WorldCell, H: Host, R: RunCell>(tick: &mut Tick<'_, C, H, R>) -> Step<(), H::Error> {
@@ -361,6 +364,15 @@ fn plain_minute(minute: i64) -> crate::error::Result<i64> {
     Ok(minute)
 }
 
+/// The `facility_queue_abandon` events of a preparing kernel that is done. A kernel given the inputs
+/// of those who give up does not ask for them again.
+fn abandoned_of<E: From<Error>>(prepared: Prepared) -> std::result::Result<Vec<EventRow>, E> {
+    match prepared {
+        Prepared::Done(abandoned) => Ok(abandoned),
+        Prepared::NeedsLeaveInputs => Err(Error::Runtime("the queue asked for those who give up again".to_owned()).into()),
+    }
+}
+
 /// `repr(kind)`, where the rule turns the kind down and its error names it.
 fn kind_repr(kind: &str) -> Option<String> {
     match queues::service_of(kind) {
@@ -409,14 +421,17 @@ impl<C: WorldCell, H: Host, R: RunCell> Tick<'_, C, H, R> {
         Ok(Leave { movement, geo, metric_state_held })
     }
 
-    /// The order of a facility's queue (`queues::prepare`).
+    /// The order of a facility's queue (`queues::prepare`), and the open actions of those who
+    /// gave it up closed (`close_abandoned`).
     pub fn prepare_queue(&mut self, facility: &str, resource: bool) -> Step<(), H::Error> {
-        self.prepare_shared(facility, resource).at("queues.prepare")
+        let abandoned = self.prepare_shared(facility, resource).at("queues.prepare")?;
+        self.close_abandoned(&abandoned).at(COMPLETE_FOR_EVENT)
     }
 
-    fn prepare_shared(&mut self, facility: &str, resource: bool) -> std::result::Result<(), H::Error> {
+    /// The `facility_queue_abandon` events the kernel recorded.
+    fn prepare_shared(&mut self, facility: &str, resource: bool) -> std::result::Result<Vec<EventRow>, H::Error> {
         let Some(kind) = self.world(|world| queues::queued_kind(world, facility, resource))? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let minute = plain_minute(self.minute)?;
         let holding = self.holding()?;
@@ -433,29 +448,52 @@ impl<C: WorldCell, H: Host, R: RunCell> Tick<'_, C, H, R> {
             let leave = self.leave(&holding, &prepare.movement, false)?;
             result = self.cell.with(|world| queues::prepare(world, facility, &prepare, Some(&leave.inputs()))).map_err(H::Error::from)?;
         }
-        self.written(result).map(drop)
+        self.written(result).and_then(abandoned_of)
     }
 
-    /// The order of an independent queue (`queues::prepare_independent`).
+    /// The order of an independent queue (`queues::prepare_independent`), and the open actions of
+    /// those who gave it up closed (`close_abandoned`).
     pub fn prepare_independent(&mut self, queue: &str, resource: bool) -> Step<(), H::Error> {
-        self.prepare_one(queue, resource).at("queues.prepare_independent")
+        let abandoned = self.prepare_one(queue, resource).at("queues.prepare_independent")?;
+        self.close_abandoned(&abandoned).at(COMPLETE_FOR_EVENT)
     }
 
-    fn prepare_one(&mut self, queue: &str, resource: bool) -> std::result::Result<(), H::Error> {
+    /// The open action each `facility_queue_abandon` ends, closed "abandoned" with the event as its
+    /// cause (`action_lifecycle::complete_for_event`), in the events' order. The dispatch closes
+    /// the actions of the events it applies (`dispatch::record_applied`); the queue's kernel
+    /// records these applied itself, so that they never pass it (#633).
+    fn close_abandoned(&mut self, abandoned: &[EventRow]) -> std::result::Result<(), H::Error> {
+        let minute = self.minute;
+        for row in abandoned {
+            let ending = action_lifecycle::Ending::of(row);
+            let done = self.run.with(|run| {
+                // The world is not borrowed for an event that ends no open action.
+                if action_lifecycle::closes(&run.actions, &ending).is_none() {
+                    return Ok(());
+                }
+                self.cell.with(|world| action_lifecycle::complete_for_event(world, &mut run.actions, &ending, minute)).and_then(|done| done)
+            });
+            done.and_then(|done| done).map_err(H::Error::from)?;
+        }
+        Ok(())
+    }
+
+    /// The `facility_queue_abandon` events the kernel recorded.
+    fn prepare_one(&mut self, queue: &str, resource: bool) -> std::result::Result<Vec<EventRow>, H::Error> {
         let minute = plain_minute(self.minute)?;
         let holding = self.holding()?;
         let queues_held = holding.held(QUEUES, "the world holds another queue state");
         let movement = holding.held(MOVEMENT, "the world holds another movement state");
         let found = self.world(|world| queues::independent_queue(world, queue, &queues_held, &movement))?;
         let Some((facility, kind)) = found else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let policy = self.queue_policy(&holding)?;
         let repr = kind.as_deref().and_then(kind_repr);
         let mut prepare = Prepare { resource, minute, policy, movement, queues: queues_held, service: Held::Absent, kind_repr: repr.as_deref() };
         let first = self.cell.with(|world| queues::prepare_independent(world, queue, &facility, &prepare, None)).map_err(H::Error::from)?;
-        if self.written(first)? == Prepared::Done {
-            return Ok(());
+        if let Prepared::Done(abandoned) = self.written(first)? {
+            return Ok(abandoned);
         }
         // Someone gives up: a resource queue's stall is read once each has left.
         if resource {
@@ -463,7 +501,7 @@ impl<C: WorldCell, H: Host, R: RunCell> Tick<'_, C, H, R> {
         }
         let leave = self.leave(&holding, &prepare.movement, true)?;
         let done = self.cell.with(|world| queues::prepare_independent(world, queue, &facility, &prepare, Some(&leave.inputs()))).map_err(H::Error::from)?;
-        self.written(done).map(drop)
+        self.written(done).and_then(abandoned_of)
     }
 
     /// The movement section of a placed world (`movement_v1` in the state and `facility_geometry`

@@ -536,3 +536,80 @@ fn a_counter_a_rule_could_overflow_is_refused() {
     world::set_id_counter(&mut world.row_mut::<ValueRow>(world::ID_COUNTERS).unwrap(), "event", (1 << 62) + 1).unwrap();
     refused(&world, &mut active, &Proposal { agent_id: &agent, action: "rest", target_id: None, minute: 1, trigger: "t" });
 }
+
+// ---- A queue's abandoning in a Run ---------------------------------------------------------------
+
+/// A person who gives up a queue (`facility_queue_abandon`, which the queue's rule records applied
+/// itself) has the open action that queue served (`request_toilet`, `fetch_water`,
+/// `collect_meal`) closed as `abandoned`, with the abandoning as its cause, as the other applied
+/// endings close theirs (`event_ends`). The generated Scenario's Run, with queues given up after a
+/// minute whatever the need, so that people give them up.
+#[test]
+fn giving_up_a_queue_closes_the_action_it_served_as_abandoned() {
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use support::ticks;
+
+    let mut entry = cases::entry("generated_texts", "generated");
+    entry["world"]["model_configs"]["facility_queues"] = json!({
+        "schema_version": 1,
+        "abandon_after_minutes_by_service": {"toilet": 1, "water": 1, "meal": 1},
+        "retry_delay_minutes": 15,
+        "persistence_urgency_threshold": 1.0,
+    });
+    let loaded = Rc::new(load::loaded(&entry));
+    let mut host = load::following_host(&entry, &loaded);
+    let duration = entry["world"]["duration_minutes"].as_i64().unwrap();
+    ticks::run(&loaded, &mut host, duration - 1, &mut |_, _| {});
+    let records: Vec<Value> = loaded
+        .cell
+        .with(|world| {
+            let log = world.log().unwrap();
+            (0..log.len()).map(|index| serde_json::from_slice::<Value>(log.written(index).unwrap()).unwrap()).collect()
+        })
+        .unwrap();
+    // Each agent's open action (its action and target), from the lifecycle records before.
+    let mut open: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    let mut served_open = 0;
+    let mut abandons = Vec::new();
+    let mut closed_by: BTreeMap<String, String> = BTreeMap::new();
+    let mut causes: BTreeMap<String, usize> = BTreeMap::new();
+    for record in &records {
+        let event = &record["event"];
+        match event["event_type"].as_str() {
+            Some("facility_queue_abandon") => {
+                abandons.push(event["event_id"].as_str().unwrap().to_owned());
+                let agent = event["payload"]["agent_id"].as_str().unwrap();
+                let facility = event["payload"]["facility_id"].as_str().map(str::to_owned);
+                if let Some((action, target)) = open.get(agent) {
+                    if matches!(action.as_str(), "request_toilet" | "fetch_water" | "collect_meal") && (target.is_none() || *target == facility) {
+                        served_open += 1;
+                    }
+                }
+            }
+            Some("agent_action_lifecycle") => {
+                let payload = &event["payload"];
+                let agent = payload["agent_id"].as_str().unwrap_or_default().to_owned();
+                match payload["transition"].as_str() {
+                    Some("started") => {
+                        open.insert(agent, (payload["action"].as_str().unwrap_or_default().to_owned(), payload["target_id"].as_str().map(str::to_owned)));
+                    }
+                    Some("continued") => {}
+                    _ => {
+                        open.remove(&agent);
+                    }
+                }
+                if let Some(cause) = event["causation_id"].as_str() {
+                    closed_by.insert(cause.to_owned(), event["payload"]["transition"].as_str().unwrap_or_default().to_owned());
+                    let prefix = cause.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+                    *causes.entry(prefix.to_owned()).or_default() += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    eprintln!("facility_queue_abandon: {} ({served_open} while the agent's open action was the queue's request_toilet/fetch_water/collect_meal at that facility); lifecycle records by their cause: {causes:?}", abandons.len());
+    assert!(!abandons.is_empty(), "the Run gave up no queue");
+    let unclosed: Vec<&String> = abandons.iter().filter(|id| closed_by.get(*id).map(String::as_str) != Some("abandoned")).collect();
+    assert!(unclosed.is_empty(), "{} of {} abandonings closed no action: {unclosed:?}", unclosed.len(), abandons.len());
+}

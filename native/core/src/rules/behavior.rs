@@ -349,23 +349,31 @@ fn target_for_action(frozen: &Frozen<'_>, index: usize, action: Action) -> Optio
     let zone_peers = || frozen.by_zone[agent.zone].iter().copied().filter(|peer| *peer != index);
     match action {
         Action::Socialize => zone_peers().next(),
-        Action::CareFamily => {
-            let peers: Vec<usize> = frozen.group_of(agent).iter().copied().filter(|peer| *peer != index && data.agents[*peer].zone == agent.zone).collect();
-            let explicit: Vec<usize> = peers.iter().copied().filter(|peer| is_care_linked(agent, &data.agents[*peer])).collect();
-            if !explicit.is_empty() {
-                frozen.most_pressed(explicit.into_iter())
-            } else if agent.person.personal_context_present || peers.iter().any(|peer| data.agents[*peer].person.personal_context_present) {
-                None
-            } else {
-                frozen.most_pressed(peers.into_iter())
-            }
-        }
+        Action::CareFamily => frozen.most_pressed(family_of(frozen, index).into_iter()),
         Action::HelpOthers => {
             let threshold = frozen.pressure[index] + 0.15;
             frozen.most_pressed(zone_peers().filter(|peer| frozen.pressure[*peer] > threshold))
         }
         _ => None,
     }
+}
+
+/// The people a person may care for as family (`care_family`), in ID order: both the candidates and
+/// the chosen action's target read them, so that an eligible `care_family` has its target (#634).
+/// They are the people of the person's group in their zone. Where the person is care-linked to
+/// anyone in the zone, only the linked ones of them. Without a link, nobody where the person or one
+/// of them has a context: a context says who cares for its person, and the group says nothing more.
+fn family_of(frozen: &Frozen<'_>, index: usize) -> Vec<usize> {
+    let data = frozen.data;
+    let agent = &data.agents[index];
+    let mut family: Vec<usize> = frozen.group_of(agent).iter().copied().filter(|peer| *peer != index && data.agents[*peer].zone == agent.zone).collect();
+    let linked = |peer: &usize| is_care_linked(agent, &data.agents[*peer]);
+    if frozen.by_zone[agent.zone].iter().any(|peer| *peer != index && linked(peer)) {
+        family.retain(linked);
+    } else if agent.person.personal_context_present || family.iter().any(|peer| data.agents[*peer].person.personal_context_present) {
+        family.clear();
+    }
+    family
 }
 
 /// `peer in agent.care_for_ids or agent.id in peer.caregiver_ids or agent.id in peer.parent_ids`.
@@ -463,14 +471,7 @@ fn candidates_of(frozen: &Frozen<'_>, index: usize) -> Vec<Candidate> {
     if data.autonomy_enabled && settings.autonomy {
         let zone_people = &frozen.by_zone[agent.zone];
         let zone_peers = || zone_people.iter().copied().filter(|peer| *peer != index);
-        let mut family: Vec<usize> = frozen.group_of(agent).iter().copied().filter(|peer| *peer != index && data.agents[*peer].zone == agent.zone).collect();
-        let explicit: Vec<usize> = zone_peers().filter(|peer| is_care_linked(agent, &data.agents[*peer])).collect();
-        if !explicit.is_empty() {
-            family.retain(|peer| explicit.contains(peer));
-        } else if person.personal_context_present {
-            family.clear();
-        }
-        let family_target = frozen.most_pressed(family.into_iter());
+        let family_target = frozen.most_pressed(family_of(frozen, index).into_iter());
         let help_threshold = distress + 0.15;
         let help_target = frozen.most_pressed(zone_peers().filter(|peer| frozen.pressure[*peer] > help_threshold));
         candidates.push(Candidate {

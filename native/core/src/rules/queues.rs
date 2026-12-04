@@ -280,9 +280,12 @@ pub struct LeaveInputs<'a> {
 }
 
 /// What a call of a preparing kernel did: done, or it needs the inputs of those who give up.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Prepared {
-    Done,
+    /// Done, with the `facility_queue_abandon` events it recorded applied, in the order of the
+    /// writes. The kernel records them itself, so they never pass the dispatch: the tick closes the
+    /// open action each of them ends (`action_lifecycle::complete_for_event`, #633).
+    Done(Vec<EventRow>),
     NeedsLeaveInputs,
 }
 
@@ -300,7 +303,7 @@ pub fn prepare(world: &World, facility_id: &str, prepare: &Prepare<'_>, leave: O
     let (resource, minute, policy) = (prepare.resource, prepare.minute, prepare.policy);
     if let Some(row) = movement_row(world, &prepare.movement)? {
         if fifo_trips(&row, facility_id, None).next().is_some() {
-            return Ok(Prepared::Done);
+            return Ok(Prepared::Done(Vec::new()));
         }
     }
     let kind = {
@@ -384,8 +387,7 @@ pub fn prepare(world: &World, facility_id: &str, prepare: &Prepare<'_>, leave: O
     if stale {
         remove_stall(world, facility_id)?;
     }
-    writing(write_all_leaving(world, &call, &leaving))?;
-    Ok(Prepared::Done)
+    Ok(Prepared::Done(writing(write_all_leaving(world, &call, &leaving))?))
 }
 
 /// What `prepare_independent` reads before the policy: the facility and its kind,
@@ -463,15 +465,14 @@ pub fn prepare_independent(world: &World, queue_id: &str, facility_id: &str, pre
         leaving
     };
     if leaving.is_empty() {
-        return Ok(Prepared::Done);
+        return Ok(Prepared::Done(Vec::new()));
     }
     let Some(leave) = leave else {
         return Ok(Prepared::NeedsLeaveInputs);
     };
     let call = LeaveCall { facility_id, resource, minute, service, retry: policy_retry(&policy), queue_id: Some(queue_id), prepare, leave: Some(leave) };
     plan_all_leaving(world, &call, &leaving)?;
-    writing(write_all_leaving(world, &call, &leaving))?;
-    Ok(Prepared::Done)
+    Ok(Prepared::Done(writing(write_all_leaving(world, &call, &leaving))?))
 }
 
 /// Whether the resource's stall record is stale once the queue is in its new order: whether to
@@ -823,9 +824,11 @@ fn plan_all_leaving(world: &World, call: &LeaveCall<'_>, leaving: &[Leaving]) ->
     Ok(())
 }
 
-/// Giving up, for each person who leaves, in the order of the writes.
-fn write_all_leaving(world: &World, call: &LeaveCall<'_>, leaving: &[Leaving]) -> WriteResult<()> {
+/// Giving up, for each person who leaves, in the order of the writes. Returns the
+/// `facility_queue_abandon` events recorded, in that order.
+fn write_all_leaving(world: &World, call: &LeaveCall<'_>, leaving: &[Leaving]) -> WriteResult<Vec<EventRow>> {
     let minute = call.minute;
+    let mut abandoned = Vec::with_capacity(leaving.len());
     for person in leaving {
         let events = Events::of(world)?;
         let Some(plan) = plan_leave(world, call, person, events.next_sequence()?)? else {
@@ -886,8 +889,9 @@ fn write_all_leaving(world: &World, call: &LeaveCall<'_>, leaving: &[Leaving]) -
             None => set_agent(&mut *world.rows_mut()?, &person.agent_id, Activity::Idle, None)?,
         }
         add_metric(world, "facility_queue_abandon_count")?;
+        abandoned.push(plan.abandon);
     }
-    Ok(())
+    Ok(abandoned)
 }
 
 // ---- progress_physical_queue_positions and _head_to_service --------------------------------------

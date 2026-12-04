@@ -226,10 +226,9 @@ def test_conversations_and_delete_are_answered_as_the_browser_answers_them() -> 
         {"schema_version": 2, "answer": "a", "claims": [], "question": "q1"},
         {"schema_version": 1, "answer": "b", "question": "q2"},
     ]
-    assert (answer["coverage"], answer["history_route"]) == (
-        "latest_100_turns",
-        "history?kind=conversations",
-    )
+    # No route to the older turns: `history` answers kpis and summary only (#678).
+    assert set(answer) == {"turns", "coverage"}
+    assert answer["coverage"] == "latest_100_turns"
     many = json.loads(
         ANSWERS.conversations_answer([_conversations_piece([b'{"n":%d}' % n for n in range(120)])])
     )

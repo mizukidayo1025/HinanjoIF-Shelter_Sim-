@@ -215,3 +215,75 @@ for (const llm of [null, { on: false }]) {
 assert.equal(sent, 0);
 """
     )
+
+
+def test_a_branch_is_not_made_from_the_scenario_s_last_minute():
+    """A branch is made from a branch computed to its end, whose computed_until is the Scenario's
+    duration; the core refuses a program that starts there (`simulation_start_minute is outside
+    the scenario duration`), as nothing is left to compute. The picker's range, `pickForkTime`
+    and the minute a branch starts from stop a minute before the end: the screen offered the last
+    minute, and playing to the end and then 「この時刻から分岐を作る」 gave a preview that
+    always failed its checks (#676)."""
+    _run_node(
+        r"""
+import fs from "node:fs";
+import assert from "node:assert/strict";
+const source = fs.readFileSync(process.argv[1], "utf8").replaceAll("\r\n", "\n");
+const body = "  function invalidateIntervention() {" + source
+  .split("  function invalidateIntervention() {")[1]
+  .split("  // The intervention built from")[0];
+const DURATION = 45;
+const controls = {};
+const $ = (id) => (controls[id] ??= { id, value: "", checked: false, disabled: false,
+  textContent: "", replaceChildren(...items) { this.children = items; } });
+const el = (tag, text) => ({ tag, textContent: text ?? "", value: "" });
+const pad = (n) => String(n).padStart(2, "0");
+const time = (m) =>
+  `${Math.floor(m / 1440) + 1}日目 ${pad(Math.floor((m % 1440) / 60))}:${pad(m % 60)}`;
+const shortBranch = (b) => b;
+const notes = [];
+const note = (text, kind) => notes.push([text, kind]);
+const controlsFn = () => {};
+const sought = [];
+const loading = async (f) => f();
+const seek = async (minute) => sought.push(minute);
+const renderBuilder = () => {};
+const pairIds = () => ["main", "other"];
+const document = { activeElement: null };
+// The branch main computed to the end of a 45-minute Scenario, shown at its last minute
+// (playback ran to the end).
+const state = { run: "r", frame: {}, branch: "main", minute: DURATION, page: "comparison",
+  comparison: null, forkFrom: null, forkPick: null, total: DURATION, intervention: null };
+let computed = DURATION;
+const reference = () => ({ fork_minute: 0, computed_until: computed });
+const fork = eval(`(() => { const controls = controlsFn; ${body};
+  return { forkRange, renderForkPicker, pickForkTime, interventionBase }; })()`);
+
+// The range the panel says can be picked ends a minute before the Scenario's end.
+assert.deepEqual(fork.forkRange("main"), [0, DURATION - 1]);
+fork.renderForkPicker(false);
+assert.equal(controls["fork-range"].textContent, "1日目 00:00〜1日目 00:44の間で選べます");
+// The open branch at its last minute, and 「この時刻から分岐を作る」 there, start the branch
+// from the minute before; the panel's clock says so.
+assert.equal(fork.interventionBase().minute, DURATION - 1);
+assert.equal(controls["fork-clock"].value, "00:44");
+state.forkFrom = { branch: "main", minute: DURATION };
+assert.deepEqual(fork.interventionBase(), { branch: "main", minute: DURATION - 1 });
+state.forkFrom = null;
+
+// The last minute picked in the panel is refused; the minute before it is taken.
+controls["fork-day"].value = "1";
+controls["fork-clock"].value = "00:45";
+fork.pickForkTime();
+assert.deepEqual(notes, [["分岐できるのは、計算済みの1日目 00:00〜1日目 00:44です。", "error"]]);
+assert.equal(state.forkPick, null);
+controls["fork-clock"].value = "00:44";
+fork.pickForkTime();
+assert.deepEqual(state.forkPick, { branch: "main", minute: DURATION - 1 });
+assert.deepEqual(sought, [DURATION - 1]);
+
+// A branch not computed to the end keeps its computed minutes.
+computed = 30;
+assert.deepEqual(fork.forkRange("main"), [0, 30]);
+"""
+    )

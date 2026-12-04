@@ -118,7 +118,9 @@ def finish(
     """Computes the branch (`compute`), writes its final status and releases its lease: a
     computation that fails leaves the branch `failed` at its last head. The status, `ended` (the
     thread worker forgets its job) and the release happen together under `lock`, the lock a
-    submit takes, so a client that sees the status may start the next computation."""
+    submit takes, so a client that sees the status may start the next computation. A process
+    has no such lock: the server forgets its job once the process has ended, and a request that
+    finds the status written waits for that (`ProjectAPI._settle`)."""
     status = "failed"
     try:
         status = compute(files, lease, project_id, run_id, branch_id, target_minute, cancelled)

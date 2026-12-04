@@ -158,6 +158,52 @@ def test_project_apply_is_refused_when_the_source_changed_after_the_preview(
     assert _saved_state(project_api) == before
 
 
+class _ForkRaises:
+    """The store's files, whose `fork` raises `error` as the store's binding raises an error of
+    the core (`sheltersim_core::Error::Value` is a ValueError, not the store's `Refused`)."""
+
+    def __init__(self, files, error: Exception) -> None:
+        self._files, self._error = files, error
+
+    def __getattr__(self, name: str):
+        return getattr(self._files, name)
+
+    def fork(self, *_arguments):
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("EffectProgram could not be scheduled: event 'e-1' is outside the scenario", "invalid"),
+        ("the journal has no line 7", "failed"),
+    ],
+)
+def test_a_fork_that_fails_with_an_error_of_the_core_is_kept_as_the_browser_keeps_it(
+    project_api, monkeypatch, text, kept
+) -> None:
+    """A fork that fails with an error of the core, not a refusal of the store, leaves the
+    `last_fork` the browser keeps (native/wasm/js/interventions.mjs: `failedOutcome(message)`
+    without a refusal): a program that could not be scheduled is `invalid project request`,
+    anything else `project operation failed`, both without a code. The server kept the core's
+    text with the code `storage_conflict`, as if the store had refused the fork (#671). A program
+    the preview lets apply and the fork's schedule refuses was #622; none is known now, so the
+    store's fork is stood in for."""
+    before = _saved_state(project_api)
+    preview = _preview(project_api, {"text": ARRIVALS})
+    assert preview["can_apply"] is True
+    with monkeypatch.context() as patch:
+        patch.setattr(project_api, "files", _ForkRaises(project_api.files, ValueError(text)))
+        _apply(project_api, preview, "arrivals")
+
+    outcome = project_api.get(["p", "runs", "r"])["last_fork"]
+    errors = {"invalid": "invalid project request", "failed": "project operation failed"}
+    assert outcome == {"code": None, "error": errors[kept], "status": "failed"}
+    assert outcome == json.loads(answers().failed_outcome(text, False, None))
+    assert _branches(project_api) == ["main"]
+    assert _saved_state(project_api) == before
+
+
 def _built(entry: dict, target: dict, parameters: dict, end_minute: int | None = None) -> dict:
     """The program the screen's builder makes of a catalog entry (demo-v2-comparison.js
     `builtProgram`, #584)."""
@@ -289,3 +335,47 @@ def test_a_built_program_s_checks_on_the_world_are_its_preview_s(project_api) ->
     assert b"support_mode is not a support mode" in refused.value.args[3]
     assert b"invalid_effect_program" in refused.value.args[3]
     assert _branches(project_api) == ["main"]
+
+
+def test_the_last_minute_a_branch_can_be_made_from_is_the_one_before_the_scenario_s_end(
+    tmp_path, generated_scenario, monkeypatch, saved_project
+) -> None:
+    """The screen makes a branch from a branch computed to its end, whose computed_until is the
+    Scenario's duration, and offers the minutes up to the one before it (demo-v2-comparison.js
+    `forkRange`): the core lets a program start there and refuses one that starts at the
+    duration, as nothing is left to compute (#676)."""
+    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "offline")
+    duration = 45
+    document = generated_scenario.model_dump(mode="json")
+    document["duration_minutes"] = duration
+    document["scheduled_events"] = [
+        event for event in document["scheduled_events"] if event["due_minute"] < duration
+    ]
+    scenario = type(generated_scenario).model_validate(document)
+    api = ProjectAPI(saved_project(tmp_path, scenario), recover=False)
+    try:
+        api.submit("p", "r", "main", duration)
+        api.wait_idle(timeout=120)
+        assert json.loads(api.files.branch_record("p", "r", "main"))["computed_until"] == duration
+        catalog = api.get(["p", "contracts"])["executable_effect_primitives"]
+        entry = next(entry for entry in catalog if entry["op"] == "add_toilet")
+        results = {}
+        for minute in (duration - 1, duration):
+            program = _built(entry, {"kind": "zone", "target_id": "toilet"}, {"count": 2})
+            program["simulation_start_minute"] = minute
+            program["effects"][0]["start_minute"] = minute
+            preview = api.post(
+                [*MAIN, "intervention-preview"], {"minute": minute, "program": program}
+            )
+            results[minute] = (preview["can_apply"], preview["validation_issues"])
+    finally:
+        api.close()
+
+    assert results[duration - 1] == (True, [])
+    assert results[duration] == (
+        False,
+        [
+            "simulation_start_minute is outside the scenario duration",
+            "effect 'effect-1' start_minute must be within the remaining scenario",
+        ],
+    )

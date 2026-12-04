@@ -262,7 +262,7 @@ assert.equal(await api.openStore({ getDirectory: async () => folder }), folder);
 {
   const noTurns = await get("/p1/runs/r1/branches/main/conversations");
   assert.equal(noTurns.status, 200);
-  assert.deepEqual(JSON.parse(noTurns.body), { turns: [], coverage: "latest_100_turns", history_route: "history?kind=conversations" });
+  assert.deepEqual(JSON.parse(noTurns.body), { turns: [], coverage: "latest_100_turns" });
   const kept = { turn_id: "t-1", question: "q", answer: "a", minute: 3, conversation_id: "c1", claims: [] };
   await store.keepTurn(wasm, tree, "p1", "r1", "main", encoder.encode(JSON.stringify(kept)));
   assert.deepEqual(JSON.parse((await get("/p1/runs/r1/branches/main/conversations")).body).turns, [{ schema_version: 2, ...kept }]);

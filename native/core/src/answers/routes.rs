@@ -123,7 +123,9 @@ pub const CONVERSATION_TURNS: usize = 100;
 /// `GET …/branches/{branch}/conversations`, after the branch is found (`records::branch_of`): the
 /// turns kept in the branch's stored Run, read from its "conversations" pieces (each piece's bytes
 /// decompressed, in the order of its journal; oldest first), the latest 100 answered, each with
-/// the schema version its store adds (2 for a turn with `claims`, else 1).
+/// the schema version its store adds (2 for a turn with `claims`, else 1). It names no history
+/// route: `history` answers `kind=kpis` and `kind=summary` only, and refused the
+/// `history?kind=conversations` the answer pointed to (#678).
 pub fn conversations_answer(pieces: &[&[u8]]) -> Answer {
     let mut turns = Vec::new();
     for piece in pieces {
@@ -155,7 +157,7 @@ pub fn conversations_answer(pieces: &[&[u8]]) -> Answer {
         }
         out.push(b'}');
     }
-    out.extend_from_slice(b"],\"coverage\":\"latest_100_turns\",\"history_route\":\"history?kind=conversations\"}");
+    out.extend_from_slice(b"],\"coverage\":\"latest_100_turns\"}");
     Ok(out)
 }
 

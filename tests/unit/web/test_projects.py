@@ -96,3 +96,47 @@ def test_a_client_that_sees_a_job_end_may_start_the_next_one(tmp_path, monkeypat
         assert _record(api)["computed_until"] == 10
     finally:
         api.close()
+
+
+@pytest.mark.parametrize("branch_id", [5, ["main"], None, {"b": 1}])
+def test_resume_refuses_a_branch_id_that_is_not_a_string(
+    tmp_path, monkeypatch, saved_project, branch_id
+):
+    """A branch_id that is no string names no branch: `resume` refuses it as the browser does
+    (`invalid artifact identifier`), where it was a TypeError (the server's 500, #675)."""
+    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "offline")
+    api = ProjectAPI(saved_project(tmp_path))
+    try:
+        with pytest.raises(StorageError, match="invalid artifact identifier"):
+            api.post(["p", "runs", "r", "resume"], {"branch_id": branch_id, "target_minute": 5})
+        assert _record(api)["computed_until"] == 0
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("branch_id", [5, ["main"], {"b": 1}])
+def test_cancel_with_a_branch_id_that_is_not_a_string_stops_no_computation(
+    tmp_path, monkeypatch, saved_project, branch_id
+):
+    """`cancel` with a branch_id that is no string matches no computation of the Run, as in the
+    browser (`document.branch_id === job.branchId`): the Run still computes, so the request is
+    refused as one that reached no worker. A list or an object was a TypeError (the server's 500)
+    while the Run had a computation (#675)."""
+    import threading
+
+    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "offline")
+    api = ProjectAPI(saved_project(tmp_path))
+    held = threading.Event()
+    try:
+        # The API's one worker thread is held, so the computation submitted next has not ended.
+        api._pool.submit(held.wait)
+        api.submit("p", "r", "main", 5)
+        with pytest.raises(StorageError, match="run_worker_busy"):
+            api.post(["p", "runs", "r", "cancel"], {"branch_id": branch_id})
+        held.set()
+        api.wait_idle(timeout=60)
+        # Not cancelled: the computation reached its target.
+        assert _record(api)["computed_until"] == 5
+    finally:
+        held.set()
+        api.close()

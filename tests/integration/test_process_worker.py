@@ -200,3 +200,39 @@ def test_two_branches_of_a_run_compute_at_once_and_a_fork_waits_for_its_source(
     assert statuses == {"main": "paused", "child": "paused", "c2": "paused"}
     # Each cancelled branch stopped before its target.
     assert all(branch["computed_until"] < duration for branch in run["branches"])
+
+
+def test_a_client_that_sees_a_process_s_final_status_may_start_the_next_computation(
+    tmp_path, monkeypatch, saved_project
+):
+    """A process writes its branch's final status itself, a moment before it ends and the server
+    forgets its job. A request made in between waits for that instead of being refused as busy:
+    a client that sees the branch paused may resume it at once, and with the limit reached may
+    start another Run's computation, as with the thread worker (`finish` ends the status and the
+    job together under the lock, #674)."""
+    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "offline")
+    api = ProjectAPI(saved_project(tmp_path), recover=False, worker="process", max_jobs=1)
+    try:
+        _second_run(api)
+        target = _branch(api, "r", "main")["computed_until"]
+        refusals = []
+        for turn in range(4):
+            target += 30
+            api.submit("p", "r", "main", target)
+            deadline = time.monotonic() + 300
+            while _branch(api, "r", "main")["status"] == "running":
+                assert time.monotonic() < deadline
+                time.sleep(0.001)
+            status = _branch(api, "r", "main")["status"]
+            # In turn: the same branch again, and another Run's branch at the limit of one job.
+            run = "r" if turn % 2 == 0 else "r2"
+            try:
+                api.submit("p", run, "main", target + 30 if run == "r" else 30 * (turn + 1))
+                target += 30 if run == "r" else 0
+            except StorageError as error:
+                refusals.append((run, status, str(error)))
+            api.wait_idle(timeout=300)
+        assert refusals == []
+        assert not api.busy("p", "r", "main")
+    finally:
+        api.close()

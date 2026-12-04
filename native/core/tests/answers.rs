@@ -242,3 +242,25 @@ fn siblings_forked_at_the_same_parent_state_share_an_origin() {
     let c3 = receipt("main", 40, "a5d9789d", "aa93c7cb");
     assert!(paired(&["c1", "c3"], vec![Some(c1), Some(c3)]), "siblings forked from main at 40 with the same state_hash are not paired");
 }
+
+/// The conversations answer names no route to its branch's older turns: it pointed to
+/// `history?kind=conversations`, which `history` refuses (`browser_unsupported`) as it answers
+/// `kind=kpis` and `kind=summary` only (docs/api-reference.md, #678).
+#[test]
+fn the_conversations_answer_points_to_no_route_history_refuses() {
+    use sheltersim_core::answers::history::HistoryPlan;
+    use sheltersim_core::answers::routes::conversations_answer;
+
+    let answer: serde_json::Value = serde_json::from_slice(&conversations_answer(&[]).unwrap()).unwrap();
+    assert_eq!(answer, serde_json::json!({"coverage": "latest_100_turns", "turns": []}));
+    let branch = br#"{"branch_id":"main","checkpoint_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","computed_until":45,"fork_minute":0,"parent_branch_id":null,"run_id":"r","schema_version":1,"status":"completed"}
+"#;
+    for kind in ["kpis", "summary"] {
+        let query = format!("kind={kind}&start=0&end=45");
+        assert!(HistoryPlan::new(&query, "sample", "r", "main", Some(branch)).is_ok(), "{kind}");
+    }
+    match HistoryPlan::new("kind=conversations&start=0&end=45", "sample", "r", "main", Some(branch)) {
+        Err(Failure::Refused(refusal)) => assert!(String::from_utf8_lossy(&refusal.body()).contains("browser_unsupported")),
+        _ => panic!("history of kind conversations is answered"),
+    }
+}

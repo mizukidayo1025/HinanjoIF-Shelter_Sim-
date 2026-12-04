@@ -210,3 +210,40 @@ fn a_bundle_carries_a_projects_records_and_stored_runs_but_not_the_servers_own_f
     let error = files.export_project("p1", &source).unwrap_err().to_string();
     assert_eq!(error, "bundle_invalid: runs/r-sample/notes.txt: a file a bundle does not hold");
 }
+
+/// A Run just created (`POST {project}/runs`: the Run's record, then its branch `main` at minute 0
+/// by `Procedure::start`, as the browser's and the servers' routes do) answers `GET runs/{run}`
+/// with the Run `queued` and its branch without a status, which it gets at its first computation
+/// (docs/project-persistence.md, #677).
+#[test]
+fn a_run_just_created_is_queued_and_its_branch_has_no_status() {
+    let dir = TempDir::new("server-queued-branch");
+    let files = ProjectFiles::new(&dir.path().join("store"), None).unwrap();
+    let tick = crate::support::data("tick_core.json");
+    files.create_project("p").unwrap();
+    let scenario = b"{\"duration_minutes\":60,\"id\":\"s\",\"seed\":1}".to_vec();
+    files.save_scenario("p", &scenario, &sha256_hex(&scenario)).unwrap();
+    let engine = engine();
+    let run = NewRun {
+        run_id: "r",
+        scenario_id: "s",
+        scenario_version: 1,
+        seed: 1.into(),
+        model_versions: &engine,
+        evidence: br#"{"schema_version":1}"#,
+        created_at: "2026-11-15T01:30:00Z",
+    };
+    files.create_run("p", &run).unwrap();
+    let lease = files.claim_branch("p", "r", "main").unwrap();
+    let start = sheltersim_store::stored::FromStart { export: &tick, world: Some("small_replay"), ticks: 0, save_every: 360 };
+    files.start_branch(&lease, "p", "r", "main", &start).unwrap();
+    lease.release();
+
+    let (run, branches) = files.run_listing("p", "r").unwrap();
+    let answer = sheltersim_core::answers::records::run_answer("p", "r", &sheltersim_core::answers::records::RunFiles { run, branches }, None).unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["status"], "queued");
+    assert_eq!(answer["branches"][0]["branch_id"], "main");
+    assert_eq!(answer["branches"][0]["computed_until"], 0);
+    assert!(answer["branches"][0].get("status").is_none(), "{}", answer["branches"][0]);
+}

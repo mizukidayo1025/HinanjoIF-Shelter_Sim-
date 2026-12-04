@@ -44,8 +44,8 @@ serverは許可されたfield/queryだけを受け付けます。実装はsrc/sh
 | /api/v1/projects/{project} | Project、Scenario、Run、証拠を参照します |
 | /api/v1/projects/{project}/scenario-preview | Scenario案を作成・検証します |
 | /api/v1/projects/{project}/scenario-approve | preview hashを承認し、保存ScenarioとRunを作成します |
-| /api/v1/projects/{project}/runs/{run} | Runを再開・取消し・削除し、比較・証拠・利用記録を参照します。取消し（`POST …/cancel`）は `branch_id` を渡すとそのBranchの計算だけを、渡さなければRunのすべての計算を止めます。Runの参照の `branches` には、Branchごとの計算の状態（`status`）が付きます（#48） |
-| /api/v1/projects/{project}/runs/{run}/branches/{branch} | timeline、履歴（`kind`は`kpis`と`conversations`だけ）、report、会話、LLM fallback集計（llm-status）を参照し、介入のpreview・apply、質問を送ります |
+| /api/v1/projects/{project}/runs/{run} | Runを再開・取消し・削除し、比較・証拠・利用記録を参照します。取消し（`POST …/cancel`）は `branch_id` を渡すとそのBranchの計算だけを、渡さなければRunのすべての計算を止めます。Runの参照の `branches` には、Branchごとの計算の状態（`status`）が付きます（#48）。作った後に一度も計算していないBranchには付きません（#677） |
+| /api/v1/projects/{project}/runs/{run}/branches/{branch} | timeline、履歴（`kind`は`kpis`と範囲の要約の`summary`（#612）だけ。ほかの`kind`は409 `browser_unsupported`、#678）、report、会話（最近の100件）、LLM fallback集計（llm-status）を参照し、介入のpreview・apply、質問を送ります |
 | /api/v1/usage/runtime | CLI（と以前の画面のDemo）の上限付き利用記録を参照します |
 | GET /api/v1/llm | サーバーのAIの機能（LLM）がONかどうかを返します（`available`、`mode`、OFFの`reason`）。APIキーのあるrecord mode、またはreplay modeでONです。APIキーそのものは返しません。画面が上部とホームに出します（#581） |
 

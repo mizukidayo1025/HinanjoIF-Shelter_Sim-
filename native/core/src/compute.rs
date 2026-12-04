@@ -31,7 +31,8 @@
 //! - `from_start`: a Run computed from minute 0 to its end in one go and stored as it goes, with
 //!   its record or without one (a stored Run of the tests and the measures).
 //! - `recover`: the branches left `running` whose lock is free become `interrupted`, with their
-//!   Runs.
+//!   Runs; one whose record is at its Run's end (its host ended before it set the final status)
+//!   becomes `completed`.
 //! - `set_status`: a branch's status and its Run's, as the host keeps them.
 //!
 //! The ticks run in `advance` only, and the steps after them are what the host does under the
@@ -423,6 +424,7 @@ enum Phase {
     RecoverBranches,
     RecoverLock,
     RecoverRecord,
+    RecoverJournal,
     RecoverRunStatus,
     RecoverWritten,
     RecoverUnlocked,
@@ -778,7 +780,7 @@ impl Procedure {
         &self.state_hash
     }
 
-    /// The branches `recover` made `interrupted`.
+    /// The branches `recover` made `interrupted` (or `completed`, at their Run's end).
     pub fn recovered(&self) -> &[Where] {
         &self.recovered
     }
@@ -969,11 +971,12 @@ impl Procedure {
             Phase::RecoverBranches => self.on_recover_branches(given),
             Phase::RecoverLock => self.on_recover_lock(given),
             Phase::RecoverRecord => self.on_recover_record(given),
+            Phase::RecoverJournal => self.on_recover_journal(given),
             Phase::RecoverRunStatus => {
                 Self::nothing(given)?;
                 self.phase = Phase::RecoverWritten;
                 let record = std::mem::take(&mut self.record);
-                Ok(Some(self.write_branch(BranchRecord { status: Some(INTERRUPTED.to_owned()), ..record })))
+                Ok(Some(self.write_branch(record)))
             }
             Phase::RecoverWritten => {
                 Self::nothing(given)?;
@@ -1344,9 +1347,7 @@ impl Procedure {
         Ok(Some(Step::BranchRecord { at: self.at.clone(), optional: false }))
     }
 
-    /// `Phase::RecoverRecord`: a running branch's Run is marked interrupted, then its record: a
-    /// host stopped between the two leaves the branch `running`, which the next recovery finds,
-    /// and not its Run `running` alone, which none does.
+    /// `Phase::RecoverRecord`: a running branch's record is kept; its journal comes next.
     fn on_recover_record(&mut self, given: Option<Given>) -> Answer<Option<Step>> {
         let bytes = Self::text(given)?.ok_or_else(|| refused("saved artifact is missing or corrupt"))?;
         let record = BranchRecord::of_json(&bytes)?;
@@ -1355,8 +1356,25 @@ impl Procedure {
             return Ok(Some(Step::Unlock(self.at.clone())));
         }
         self.record = record;
+        self.phase = Phase::RecoverJournal;
+        Ok(Some(Step::Journal(self.at.clone())))
+    }
+
+    /// `Phase::RecoverJournal`: the running branch is marked interrupted, or completed where it
+    /// is at its Run's end. A computation moves the record to the "end" line still `running`, and
+    /// its host sets the final status after it (the server after the report's review): a host
+    /// that ended in between left a branch with no minute left to resume (#673). One whose
+    /// journal cannot be read is interrupted. Its Run takes the status first, then its record: a
+    /// host stopped between the two leaves the branch `running`, which the next recovery finds,
+    /// and not its Run `running` alone, which none does (#650).
+    fn on_recover_journal(&mut self, given: Option<Given>) -> Answer<Option<Step>> {
+        let bytes = Self::text(given)?.unwrap_or_default();
+        let computed = self.record.computed_until.unwrap_or(self.record.fork_minute);
+        let ended = Journal::parse(&bytes).and_then(|journal| journal.duration()).is_ok_and(|duration| computed >= duration);
+        let status = if ended { "completed" } else { INTERRUPTED };
+        self.record.status = Some(status.to_owned());
         self.phase = Phase::RecoverRunStatus;
-        Ok(Some(Step::SetRunStatus { project: self.at.project.clone(), run: self.at.run.clone(), status: INTERRUPTED.to_owned() }))
+        Ok(Some(Step::SetRunStatus { project: self.at.project.clone(), run: self.at.run.clone(), status: status.to_owned() }))
     }
 
     /// `Phase::Acting`: the queued acts are done one at a time, then `then` comes.

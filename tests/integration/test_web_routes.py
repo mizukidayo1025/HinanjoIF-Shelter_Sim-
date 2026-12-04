@@ -2,7 +2,8 @@
 
 /index.html goes to / with the query kept; the earlier paths are not redirected (#434). The
 screen's files are checked in tests/integration/test_demo_v2_routes.py. /api/v1/llm answers
-whether the AI's features are ON (#581).
+whether the AI's features are ON (#581). A Project POST whose id is not a string is refused, not
+an error of the server.
 """
 
 from __future__ import annotations
@@ -64,3 +65,30 @@ def test_the_llm_status_route_refuses_a_query(tmp_path: Path, bare_request_handl
     handler.do_GET()
 
     assert statuses == [409]
+
+
+@pytest.mark.parametrize("branch_id", [5, ["main"], None, {"b": 1}])
+def test_resume_with_a_branch_id_that_is_not_a_string_is_refused(
+    tmp_path: Path, bare_request_handler, branch_id
+) -> None:
+    """`POST runs/{run}/resume` with a branch_id that is no string is the browser's refusal (409
+    `invalid artifact identifier`): it was a TypeError, which the server answered with 500
+    `project operation failed` (#675)."""
+    from email.message import Message
+    from io import BytesIO
+
+    handler, statuses, _, output = bare_request_handler(tmp_path)
+    raw = json.dumps({"branch_id": branch_id, "target_minute": 30}).encode()
+    handler.headers = Message()
+    handler.headers["Content-Type"] = "application/json"
+    handler.headers["Content-Length"] = str(len(raw))
+    handler.rfile = BytesIO(raw)
+    handler.path = "/api/v1/projects/p/runs/r/resume"
+
+    handler.do_POST()
+
+    assert statuses == [409]
+    assert json.loads(output.getvalue()) == {
+        "code": "storage_conflict",
+        "error": "invalid artifact identifier",
+    }

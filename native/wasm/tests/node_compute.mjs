@@ -332,7 +332,8 @@ let stoppedAt;
 }
 // A status is two writes, the branch's record and its Run's, and the page may be closed between
 // them (#650): the branch's record then still says running, which the next start's recovery
-// finds, and not the Run's alone, which nothing would recover.
+// finds, and not the Run's alone, which nothing would recover. The branch is computed to its Run's
+// end, so the recovery leaves it and its Run completed (#673).
 {
   const ended = await store.branchRecord(tree, PROJECT, RUN, "main");
   const records = store.stepRecords(tree);
@@ -360,7 +361,7 @@ let stoppedAt;
     tree.write = write;
     check(closed && (await statuses()) === left, `the page closed between ${from} and ${to}: ${await statuses()}`);
     const recovered = await compute.recoverInterrupted({ wasm, tree, branchLock: lockSet.branchLock });
-    check(recovered.join() === `${PROJECT}/${RUN}/main` && (await statuses()) === "interrupted interrupted", `after the page closed between ${from} and ${to}: ${recovered} ${await statuses()}`);
+    check(recovered.join() === `${PROJECT}/${RUN}/main` && (await statuses()) === "completed completed", `after the page closed between ${from} and ${to}: ${recovered} ${await statuses()}`);
   }
   await store.setRunStatus(tree, PROJECT, RUN, "completed");
   await store.writeBranch(tree, PROJECT, RUN, ended);

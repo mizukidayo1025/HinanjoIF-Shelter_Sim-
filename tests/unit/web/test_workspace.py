@@ -17,7 +17,7 @@ import pytest
 from sheltersim.experiments.initial_scenario import InitialScenarioRequest
 from sheltersim.llm.config import LLMMode, LLMSettings
 from sheltersim.llm.contracts import ProviderResponse
-from sheltersim.storage.projects import ProjectStore, digest
+from sheltersim.storage.projects import ProjectStore, StorageError, digest
 from sheltersim.web.projects import ProjectAPI
 from sheltersim.web.workspace import ProjectWorkspace
 
@@ -305,6 +305,32 @@ def test_selected_statistics_with_subtotals_are_unused_and_reported(
         warning.startswith("取得した統計（6行）は、年齢構成にも世帯人数にも使えません")
         for warning in preview["warnings"]
     )
+
+
+@pytest.mark.parametrize("run_id", ["bad id", "a/b", "", 5, ["run"], None])
+def test_an_approval_refused_for_its_run_id_saves_no_scenario_revision(
+    ui_project_api, generated_request, run_id
+) -> None:
+    """`scenario-approve` checks its run_id before it saves the Scenario, as the browser's
+    `approve` does: a run_id that is no artifact id (or no string, which was a TypeError, the
+    server's 500) is refused as `invalid artifact identifier`, and the refusal leaves the Project
+    as it was. Before, each refusal saved one more revision of the Scenario, which nothing
+    removes, so the next approval's Run was of revision 4 (#672, #675)."""
+    api = ui_project_api
+    preview = _preview(api, generated_request())
+    approval = {
+        "preview_id": preview["preview_id"],
+        "approved_hash": preview["approved_hash"],
+        "approved": True,
+    }
+    for _ in range(3):
+        with pytest.raises(StorageError, match="invalid artifact identifier"):
+            api.post(["project", "scenario-approve"], {**approval, "run_id": run_id})
+
+    project = api.get(["project"])
+    versions = [entry["scenario_version"] for entry in project["scenarios"]]
+    run = api.post(["project", "scenario-approve"], {**approval, "run_id": "approved-run"})
+    assert (versions, project["runs"], run["scenario_version"]) == ([], [], 1)
 
 
 @pytest.mark.parametrize("seed", [2**53, 2**63])

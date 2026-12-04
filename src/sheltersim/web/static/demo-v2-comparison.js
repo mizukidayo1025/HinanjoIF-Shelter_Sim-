@@ -20,13 +20,17 @@
   const comparing = () => Boolean(state.comparison && !state.forkFrom);
   // Where a new branch starts: the minute the simulation page chose (「この時刻から分岐を作る」),
   // or on the comparison page the shown pair's A at its minute, or the open branch and minute.
-  // The minute picked in the panel (#441) replaces it while it is of the same branch.
+  // The minute picked in the panel (#441) replaces it while it is of the same branch. Shown at
+  // the Scenario's last minute, a branch starts from the minute before it (`forkRange`).
   function forkBase() {
     if (!state.run || !state.frame) return null;
-    if (state.forkFrom) return state.forkFrom;
-    if (state.page === "comparison" && comparing())
-      return { branch: pairIds()[0], minute: state.comparison.minute };
-    return { branch: state.branch, minute: state.minute };
+    const base =
+      state.forkFrom ||
+      (state.page === "comparison" && comparing()
+        ? { branch: pairIds()[0], minute: state.comparison.minute }
+        : { branch: state.branch, minute: state.minute });
+    const range = forkRange(base.branch);
+    return range && base.minute > range[1] ? { ...base, minute: range[1] } : base;
   }
   function interventionBase() {
     const base = forkBase(),
@@ -35,10 +39,14 @@
     const range = pick && pick.branch === base.branch && forkRange(pick.branch);
     return range && pick.minute >= range[0] && pick.minute <= range[1] ? pick : base;
   }
-  // The minutes a branch can be made from: the base branch's computed ones.
+  // The minutes a branch can be made from: the base branch's computed ones before the Scenario's
+  // last minute. The core refuses a program that starts at the Scenario's duration (nothing is
+  // left to compute), so the last minute of a branch computed to its end is not offered (#676).
   function forkRange(branch) {
     const ref = reference(branch);
-    return ref ? [ref.fork_minute, ref.computed_until] : null;
+    if (!ref) return null;
+    const last = Number.isInteger(state.total) ? state.total - 1 : ref.computed_until;
+    return [ref.fork_minute, Math.min(ref.computed_until, last)];
   }
   let forkDays = "";
   function renderForkPicker(working) {

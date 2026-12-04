@@ -224,7 +224,7 @@ class ProjectWorkspace:
     def approve(self, project_id: str, body: dict[str, Any]) -> bytes:
         """`POST {project}/scenario-approve`: the reviewed Scenario saved as a new revision and a
         Run of it created (`POST {project}/runs`)."""
-        from sheltersim.web.projects import fields
+        from sheltersim.web.projects import answers, fields
         from sheltersim.web.stored_runs import save_scenario
 
         fields(body, {"preview_id", "approved_hash", "approved", "run_id"})
@@ -237,6 +237,11 @@ class ProjectWorkspace:
             or not preview["can_start"]
         ):
             raise StorageError("approval must match a startable reviewed scenario")
+        # Checked before the Scenario is saved, as the browser's `approve` does: a refusal for
+        # the run_id leaves no revision of the Scenario behind (#672), and one that is no string
+        # is no TypeError (#675).
+        if not isinstance(body["run_id"], str) or not answers().is_artifact_id(body["run_id"]):
+            raise StorageError("invalid artifact identifier")
         existing = self.api.files.run_file(project_id, body["run_id"], "run.json")
         if existing is not None:
             existing = json.loads(existing)
@@ -344,9 +349,10 @@ class ProjectWorkspace:
             outcome = core.created_outcome(child["branch_id"], plan.minute, state_hash)
         except StorageError as exc:
             outcome = core.failed_outcome(str(exc), True, exc.code)
-        except ValueError as exc:
-            outcome = core.failed_outcome(str(exc), True, None)
         except Exception as exc:
+            # Not a refusal of the store, as in the browser (`failedOutcome(message)`): an error
+            # of the core (a ValueError: a program that could not be scheduled is the server's
+            # 400) or of a file is kept without its text or a code (#671).
             outcome = core.failed_outcome(str(exc), False, None)
         api.keep_fork_outcome(project_id, run_id, outcome)
         return plan.answer()

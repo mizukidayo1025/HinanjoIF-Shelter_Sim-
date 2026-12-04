@@ -38,7 +38,8 @@ static FACILITY_WORD: Pattern = Pattern::new(r"施設|facility", true);
 
 static DAY_WORDS: Pattern = Pattern::new(r"\bday\s*\d{1,3}\b|\d{1,3}\s*日目", false);
 static DATE_WORDS: Pattern = Pattern::new(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}/\d{1,2}\b", false);
-static CLOCK_WORDS: Pattern = Pattern::new(r"(?<!\d)\d{1,2}:\d{2}\s*(?:am|pm)?(?![a-z0-9])", false);
+// A day, date or time left out of the count's text (U+0000 in its place), with its own particle (#659).
+static LEFT_OUT: Pattern = Pattern::new(r"\x00\s*(?:に|から|まで)?", false);
 static FACILITY_COUNT: [Pattern; 2] = [
     Pattern::new(
         r"(?:トイレ|便器|restrooms?|toilets?)(?:を|が|は)?\s*(?P<value>(?<![A-Za-z0-9_])[+\-]\d{1,6}|\d{1,6}|[零〇一二三四五六七八九十]+)\s*(?:基|台|個|unit(?:s)?)?",
@@ -81,11 +82,13 @@ static NEXT_MORNING: Pattern = Pattern::new(r"翌朝|翌日(?:の)?(?:朝|午前
 static DAY_REFERENCES: Pattern = Pattern::new(r"\bday\s*\d{1,3}\b|\d{1,3}\s*日目|\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b", true);
 static VAGUE_TIME: Pattern = Pattern::new(r"午後|午前|朝|昼|正午|夕方|夜|\b(?:afternoon|morning|evening|night|noon|midday)\b", true);
 static RANGE: Pattern = Pattern::new(r"から.{0,24}まで|\bto\b|[-–—]", true);
+// A length of time (2時間, 30分間, 2 hours): the parser reads clock times only (#662).
+static DURATION: Pattern = Pattern::new(r"(?:\d+|[一二三四五六七八九十]+|数)\s*(?:時間|分間|日間)|\b\d+\s*(?:hours?|hrs?|minutes?|mins?)\b", true);
 static TIMES: [Pattern; 4] = [
     Pattern::new(r"(?<!\d)(\d{1,2}):(\d{2})\s*(am|pm)?(?!\d)", true),
     Pattern::new(r"(?<!\d)(\d{1,2})\s*(am|pm)(?![a-z])", true),
     Pattern::new(r"(午前|午後)\s*(\d{1,2})(?:\s*時)?(?:\s*(\d{1,2})\s*分)?", false),
-    Pattern::new(r"(?<!\d)(\d{1,2})\s*時(?:\s*(\d{1,2})\s*分)?", false),
+    Pattern::new(r"(?<!\d)(\d{1,2})\s*時(?!間)(?:\s*(\d{1,2})\s*分)?", false),
 ];
 
 pub(super) static COVERAGE_CLAUSES: Pattern = Pattern::new(r"[,、。;+]|\b(?:and|then|while)\b|さらに|そして|および|また|加えて|同時に|一方で|そのうえ", true);
@@ -214,7 +217,7 @@ pub(super) fn parse(raw_text: &str, branch_id: &str, selected_minute: i64, summa
         Ok(None) => Window { start: selected_minute, end: None },
         Err(issue) => return Ok(Parsed::Rejected(vec![issue])),
     };
-    let operations = detect_operations(&text)?;
+    let operations = detect_operations(&text, &summary.zones)?;
     if operations.is_empty() {
         return Ok(Parsed::Rejected(vec![Issue {
             code: "unsupported_event",
@@ -241,7 +244,7 @@ pub(super) fn parse(raw_text: &str, branch_id: &str, selected_minute: i64, summa
             _ => 1000,
         };
         if let Some(count) = count {
-            if count <= 0 || count > limit {
+            if !count.is_some_and(|count| (1..=limit).contains(&count)) {
                 let noun = match op {
                     "add_staff" => "スタッフ",
                     "add_toilet" => "トイレ",
@@ -252,7 +255,7 @@ pub(super) fn parse(raw_text: &str, branch_id: &str, selected_minute: i64, summa
                 continue;
             }
         }
-        let count = count.unwrap_or(1);
+        let count = count.flatten().unwrap_or(1);
 
         let (selector, assumption) = match resolve_target(&text, op, summary)? {
             Target::Issue(issue) => {
@@ -349,11 +352,13 @@ pub(super) fn parse(raw_text: &str, branch_id: &str, selected_minute: i64, summa
     Ok(if plan.ambiguities.is_empty() { Parsed::Parsed(plan) } else { Parsed::Clarification(plan) })
 }
 
-/// The operators each clause of the text asks for, in the order of the text.
-pub(super) fn detect_operations(text: &str) -> Result<Vec<&'static str>> {
+/// The operators each clause of the text asks for, in the order of the text. A zone the clause
+/// names as the target (of `zones`) is not what the clause adds.
+pub(super) fn detect_operations(text: &str, zones: &[Zone]) -> Result<Vec<&'static str>> {
     let mut ops: Vec<&'static str> = Vec::new();
     for clause in text::split(CLAUSES.get()?, text)? {
         let is_add = text::found(ADD.get()?, clause)?;
+        let added = without_zone_targets(clause, zones)?;
         if text::found(EVACUEE_ARRIVAL.get()?, clause)? {
             ops.push("add_evacuees");
         }
@@ -365,10 +370,10 @@ pub(super) fn detect_operations(text: &str) -> Result<Vec<&'static str>> {
             ops.push("water_outage");
         }
         let toilet = text::found(TOILET.get()?, clause)?;
-        if toilet && is_add {
+        if is_add && text::found(TOILET.get()?, &added)? {
             ops.push("add_toilet");
         }
-        if text::found(STAFF.get()?, clause)? && is_add {
+        if is_add && text::found(STAFF.get()?, &added)? {
             ops.push("add_staff");
         }
         if text::found(FACILITY_FAILURE.get()?, clause)? && !has_water_failure && (toilet || text::found(FACILITY_WORD.get()?, clause)?) {
@@ -384,11 +389,32 @@ pub(super) fn detect_operations(text: &str) -> Result<Vec<&'static str>> {
     Ok(unique)
 }
 
-/// The count the text gives for the operator, its days, dates and times left out; None for none.
-fn extract_count(text: &str, op: &str) -> Result<Option<i64>> {
-    let quantity = text::blank(DAY_WORDS.get()?, text, " ")?;
-    let quantity = text::blank(DATE_WORDS.get()?, &quantity, " ")?;
-    let quantity = text::blank(CLOCK_WORDS.get()?, &quantity, " ")?;
+/// The clause without the words that name a zone as the target: `zone_id: <id>` and `zone <id>`
+/// (the screen's candidate button writes the first), and `<name>ゾーン` or `<name>エリア` of a
+/// zone's name. Such a word may hold an operator's noun (the zone `staff`, the zone named トイレ; #660).
+fn without_zone_targets(clause: &str, zones: &[Zone]) -> Result<String> {
+    let mut rest = text::blank(ZONE_ID.get()?, clause, " ")?;
+    for zone in zones {
+        let name = text::normalize(&zone.name);
+        if !name.is_empty() {
+            rest = rest.replace(&format!("{name}ゾーン"), " ").replace(&format!("{name}エリア"), " ");
+        }
+    }
+    Ok(rest)
+}
+
+/// The count the text gives for the operator, its days, dates and times left out: None for none,
+/// `Some(None)` for kanji digits that are no number (#659).
+fn extract_count(text: &str, op: &str) -> Result<Option<Option<i64>>> {
+    // The times are the ones the window reads (`7時`, `8pm`, `午後2時`), so no digit is both. Each
+    // goes with its particle: the count of スタッフを7時に3人追加 follows the noun again.
+    let mut quantity = text.to_owned();
+    for (start, end, ..) in time_tokens(text)?.unwrap_or_default().into_iter().rev() {
+        quantity.replace_range(start..end, "\0");
+    }
+    let quantity = text::blank(DAY_WORDS.get()?, &quantity, "\0")?;
+    let quantity = text::blank(DATE_WORDS.get()?, &quantity, "\0")?;
+    let quantity = text::blank(LEFT_OUT.get()?, &quantity, " ")?;
     let patterns = match op {
         "facility_outage" | "add_toilet" => &FACILITY_COUNT,
         "add_staff" => &STAFF_COUNT,
@@ -401,9 +427,9 @@ fn extract_count(text: &str, op: &str) -> Result<Option<i64>> {
             let raw = raw.as_str();
             let first = raw.chars().next();
             if matches!(first, Some('+' | '-')) || first.is_some_and(|char| !"零〇一二三四五六七八九十".contains(char)) {
-                return text::int(raw).map(Some).ok_or_else(|| Error::unsupported("a count past i64"));
+                return text::int(raw).map(|count| Some(Some(count))).ok_or_else(|| Error::unsupported("a count past i64"));
             }
-            return Ok(kanji_number(raw));
+            return Ok(Some(kanji_number(raw)));
         }
     }
     Ok(None)
@@ -421,20 +447,23 @@ fn kanji_digit(char: char) -> Option<i64> {
         '七' => 7,
         '八' => 8,
         '九' => 9,
-        '十' => 10,
         _ => return None,
     })
 }
 
-/// A number of one or two kanji digits (with 十), or None.
+/// A number in kanji: below 100 with 十 (十, 十二, 二十, 二十五), or its digits in their order
+/// (五, 一〇, 二五). None for kanji digits that are no number (二十三十, 十〇) or past i64.
 fn kanji_number(value: &str) -> Option<i64> {
     let chars: Vec<char> = value.chars().collect();
-    match chars.as_slice() {
-        [one] => kanji_digit(*one),
-        ['十', second] => kanji_digit(*second).map(|digit| 10 + digit),
-        [first, '十'] => kanji_digit(*first).map(|digit| digit * 10),
+    let Some(ten) = chars.iter().position(|char| *char == '十') else {
+        return chars.iter().try_fold(0_i64, |number, char| number.checked_mul(10)?.checked_add(kanji_digit(*char)?));
+    };
+    let unit = |digits: &[char], none: i64| match digits {
+        [] => Some(none),
+        [digit] => kanji_digit(*digit).filter(|digit| *digit != 0),
         _ => None,
-    }
+    };
+    Some(unit(&chars[..ten], 1)? * 10 + unit(&chars[ten + 1..], 0)?)
 }
 
 fn is_toilet(kind: &str) -> bool {
@@ -580,7 +609,8 @@ fn resolve_target(text: &str, op: &str, summary: &Summary) -> Result<Target> {
     let (eligible, basis) = zones_for_operation(op, summary);
     let mut from_eligible = false;
     let matches: Vec<&Zone> = if let Some(explicit) = explicit_zone_id(text)? {
-        let matches: Vec<&Zone> = summary.zones.iter().filter(|zone| zone.id == explicit).collect();
+        // The text is casefolded, and so is the ID it gives: an ID may hold capitals (#663).
+        let matches: Vec<&Zone> = summary.zones.iter().filter(|zone| text::normalize(&zone.id) == explicit).collect();
         if matches.is_empty() {
             return Ok(Target::Issue(issue(
                 "unknown_target",
@@ -641,17 +671,44 @@ fn group_int(found: &fancy_regex::Captures<'_, str>, index: usize) -> Option<i64
     found.get(index).and_then(|group| text::int(group.as_str()))
 }
 
+/// Whether the text names more than one Day or date (`day 2` and `2日目` are one; #661).
+fn names_several_days(text: &str) -> Result<bool> {
+    let mut days: Vec<[Option<i64>; 4]> = Vec::new();
+    for found in text::all_captures(DAY.get()?, text)? {
+        days.push([group_int(&found, 1).or_else(|| group_int(&found, 2)), None, None, None]);
+    }
+    for found in text::all_captures(FULL_DATE.get()?, text)? {
+        days.push([None, group_int(&found, 1), group_int(&found, 2), group_int(&found, 3)]);
+    }
+    Ok(days.iter().any(|day| *day != days[0]))
+}
+
 /// The time window the text gives: a window, None, or the issue that rejects the request.
 fn time_window(text: &str, summary: &Summary) -> Result<std::result::Result<Option<Window>, Issue>> {
     let day_match = text::search(DAY.get()?, text)?;
     let full_date = text::search(FULL_DATE.get()?, text)?;
     let short_date = if full_date.is_some() { None } else { text::search(SHORT_DATE.get()?, text)? };
-    let tokens = time_tokens(text)?;
+    let Some(tokens) = time_tokens(text)? else {
+        return Ok(Err(fixed("invalid_time", "時刻は0:00から23:59で指定してください。")));
+    };
+    let tokens: Vec<(i64, i64)> = tokens.into_iter().map(|(_, _, hour, minute)| (hour, minute)).collect();
     if text::found(NEXT_MORNING.get()?, text)? {
         return Ok(Err(hh_mm("ambiguous_time", "『翌朝』『翌日』は対象イベントとの基点が曖昧です。各作用のDay番号と時刻を指定してください。")));
     }
-    if text::count(DAY_REFERENCES.get()?, text)? > 1 && tokens.len() > 1 {
-        return Ok(Err(hh_mm("ambiguous_time", "複数のイベント時刻を一つの作用時刻にまとめられません。各作用にDay番号と時刻を指定してください。")));
+    if text::count(DAY_REFERENCES.get()?, text)? > 1 {
+        if tokens.len() > 1 {
+            return Ok(Err(hh_mm("ambiguous_time", "複数のイベント時刻を一つの作用時刻にまとめられません。各作用にDay番号と時刻を指定してください。")));
+        }
+        // One Day sets the window: another Day (a range between Days, another effect's Day) is not dropped.
+        if names_several_days(text)? {
+            return Ok(Err(fixed(
+                "ambiguous_time",
+                "複数のDayを一つの作用時刻にまとめられません。Dayをまたぐ期間は読み取れません。作用ごとに一つのDay番号と時刻を指定してください。",
+            )));
+        }
+    }
+    if text::found(DURATION.get()?, text)? {
+        return Ok(Err(fixed("ambiguous_time", "『2時間』のような時間の長さは読み取れません。開始と終了を時刻で指定してください（例: 10:00から12:00まで）。")));
     }
     if text::found(VAGUE_TIME.get()?, text)? && tokens.is_empty() {
         return Ok(Err(hh_mm("ambiguous_time", "『午後』などの幅がある時間表現だけでは時刻を決められません。具体的な時刻を指定してください。")));
@@ -714,10 +771,13 @@ fn time_window(text: &str, summary: &Summary) -> Result<std::result::Result<Opti
     Ok(Ok(Some(Window { start, end })))
 }
 
-/// The times of the text: (hour, minute) of each, in the order of the text.
-fn time_tokens(text: &str) -> Result<Vec<(i64, i64)>> {
+/// The times of the text: (start, end, hour, minute) of each, in the order of the text, with where
+/// it stands in bytes. None where the text writes a time that cannot be (24:00, 17:60, 25時, 13pm)
+/// and no other form reads a time there (午後13時 is read by its 13時; #662).
+fn time_tokens(text: &str) -> Result<Option<Vec<(usize, usize, i64, i64)>>> {
     let mut matches: Vec<(usize, usize, i64, i64)> = Vec::new();
     let mut occupied: Vec<(usize, usize)> = Vec::new();
+    let mut impossible: Vec<(usize, usize)> = Vec::new();
     for (priority, pattern) in TIMES.iter().enumerate() {
         for found in text::all_captures(pattern.get()?, text)? {
             let Some(whole) = found.get(0) else { continue };
@@ -733,37 +793,33 @@ fn time_tokens(text: &str) -> Result<Vec<(i64, i64)>> {
                 2 => (number(2).unwrap_or(0), number(3).unwrap_or(0), group(1)),
                 _ => (number(1).unwrap_or(0), number(2).unwrap_or(0), None),
             };
-            if minute > 59 || hour > 24 {
+            if minute > 59 || hour >= 24 || (period.is_some() && !(1..=12).contains(&hour)) {
+                impossible.push((start, end));
                 continue;
             }
             if let Some(period) = period {
-                if !(1..=12).contains(&hour) {
-                    continue;
-                }
                 if crate::text::casefold(period) == "pm" || period == "午後" {
                     hour = hour % 12 + 12;
                 } else {
                     hour %= 12;
                 }
-            } else if hour == 24 && minute != 0 {
-                continue;
-            }
-            if hour == 24 {
-                continue;
             }
             matches.push((start, end, hour, minute));
             occupied.push((start, end));
         }
     }
+    if impossible.iter().any(|(start, end)| !occupied.iter().any(|(first, last)| start < last && first < end)) {
+        return Ok(None);
+    }
     matches.sort();
-    Ok(matches.into_iter().map(|(_, _, hour, minute)| (hour, minute)).collect())
+    Ok(Some(matches))
 }
 
 /// Whether every clause of the text is one the parser reads: an operator's, or only of time.
-pub(super) fn covers_all_clauses(raw_text: &str) -> Result<bool> {
+pub(super) fn covers_all_clauses(raw_text: &str, zones: &[Zone]) -> Result<bool> {
     let normalized = text::normalize(raw_text);
     for clause in text::split(COVERAGE_CLAUSES.get()?, &normalized)? {
-        if text::strip(clause).is_empty() || !detect_operations(clause)?.is_empty() {
+        if text::strip(clause).is_empty() || !detect_operations(clause, zones)?.is_empty() {
             continue;
         }
         if !is_temporal_clause(clause)? {

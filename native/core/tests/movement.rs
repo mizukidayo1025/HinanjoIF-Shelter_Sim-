@@ -448,14 +448,33 @@ fn a_travelling_staff_member_is_on_their_route() {
     assert_eq!((&**id, xy(record), record.edge_id.as_deref(), record.progress, &*record.zone_id), ("s1", Some((10.0, 5.0)), Some("e1"), 0.5, "z0"));
     assert_eq!(xy(&row(&world).staff_positions["s1"]), Some((10.0, 5.0)));
     assert_eq!(written(&mut world), [MOVEMENT]);
-    // Past the travel minutes: progress 1.0 on the last edge, in the zone it ends in. The edge is
-    // read from that zone, so backwards: its point is the far end.
+    // Past the travel minutes: progress 1.0 on the last edge, in the zone it ends in, at that end
+    // of the edge (#640).
     let records = movement::staff_position_snapshots(&world, &geo(), &StaffOps::Row, 9).unwrap();
-    assert_eq!((xy(&records[0].1), records[0].1.progress, &*records[0].1.zone_id), (Some((5.0, 5.0)), 1.0, "z1"));
+    assert_eq!((xy(&records[0].1), records[0].1.progress, &*records[0].1.zone_id), (Some((15.0, 5.0)), 1.0, "z1"));
     assert_eq!(written(&mut world), [MOVEMENT]);
     // The same records once more: the slot is not written.
     movement::staff_position_snapshots(&world, &geo(), &StaffOps::Row, 9).unwrap();
     assert!(written(&mut world).is_empty());
+}
+
+/// A staff member walking z0 → z1 over e1 (4 minutes) moves only forward along the edge: at the
+/// boundary where the travel minutes run out, the record is at the arrival end of the edge, not
+/// back at the departure end (#640).
+#[test]
+fn a_travelling_staff_member_does_not_step_back_at_the_last_minute() {
+    let world = staff_world(Some(0));
+    let geo = geo();
+    let mut seen = Vec::new();
+    for minute in 1..=3 {
+        advance(&world, &geo, &StaffOps::Row, minute).unwrap();
+        let record = row(&world).staff_positions["s1"].clone();
+        seen.push((minute + 1, xy(&record), record.edge_id.as_deref().map(str::to_owned), record.progress, record.zone_id.to_string()));
+    }
+    let xs: Vec<f64> = seen.iter().map(|entry| entry.1.unwrap().0).collect();
+    assert!(xs.windows(2).all(|pair| pair[0] <= pair[1]), "the staff member steps back along e1: {seen:?}");
+    // Boundary 4 = started + travel minutes: progress 1.0 on e1, in z1, so at z1's end (15, 5).
+    assert_eq!(seen[2], (4, Some((15.0, 5.0)), Some("e1".to_owned()), 1.0, "z1".to_owned()), "{seen:?}");
 }
 
 #[test]

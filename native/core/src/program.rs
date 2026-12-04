@@ -15,7 +15,8 @@
 //! - The world's own check (`validate::world`, E6 of #250) is not run: a valid world gives no
 //!   issue there.
 //! - An effect of another operator of the registry, or parameters its model refuses (whose issue
-//!   holds pydantic's text), is `Unsupported`.
+//!   holds pydantic's text), is `Unsupported`. `Effect::refusal` says which and why before the
+//!   checks are asked, so that a preview answers with the reason, not with that error.
 //! - A guard's fields are read in sorted order (the contract this was ported from read them as a
 //!   set, whose order changed between processes).
 
@@ -710,25 +711,64 @@ struct Parameters {
     approach_route_id: Option<Arc<str>>,
 }
 
+/// Why an effect's parameters are not read.
+enum Unread {
+    /// What its operator's model refuses of them: the parameter, and what the model takes.
+    Model(String),
+    /// People's contexts: a contract of their own, which the core does not check.
+    Contexts,
+}
+
+/// `read_parameters`, as the checks and the scheduling read them: `Unsupported` where they are not
+/// read.
 fn parameters(effect: &Effect) -> Result<Parameters> {
-    let unsupported = || Error::unsupported("parameters their model refuses: the issue holds pydantic's text");
-    let V::Map(map) = &effect.parameters else { return Err(unsupported()) };
+    read_parameters(effect).map_err(|unread| match unread {
+        Unread::Model(_) => Error::unsupported("parameters their model refuses: the issue holds pydantic's text"),
+        Unread::Contexts => Error::unsupported("arrivals with people's contexts are not checked in the browser"),
+    })
+}
+
+impl Effect {
+    /// Why the checks refuse the effect on every world (`validate`'s `Unsupported` of the effect
+    /// itself), None where they check it: an operator of the registry the core does not schedule,
+    /// or parameters its operator's model refuses. The text goes after the effect's name
+    /// (`effect 'id' …`). A preview answers with it before the checks are asked: a typed program
+    /// is refused as one the contract refuses (400 `invalid_effect_program`), and an LLM's plan is
+    /// given back to be repaired (#644, #643).
+    pub fn refusal(&self) -> Option<String> {
+        if primitive(&self.op).is_none() {
+            // An operator the registry does not hold is an issue of the checks.
+            let known = crate::rules::effects::OPERATORS.contains(&&*self.op);
+            return known.then(|| format!("uses the operator {}, which the core does not schedule", py_repr(&self.op)));
+        }
+        match read_parameters(self) {
+            Ok(_) => None,
+            Err(Unread::Model(what)) => Some(format!("parameters are not {}'s: {what}", self.op)),
+            Err(Unread::Contexts) => Some("gives people's contexts (person_context_overrides), which the core does not check".to_owned()),
+        }
+    }
+}
+
+/// The parameters of an effect as its operator's model reads them, or why they are not read.
+fn read_parameters(effect: &Effect) -> std::result::Result<Parameters, Unread> {
+    let V::Map(map) = &effect.parameters else { return Err(Unread::Model("they are not an object".to_owned())) };
     let allowed: &[&str] = match &*effect.op {
         "facility_outage" => &["units"],
         "add_staff" | "add_toilet" => &["count"],
         "water_outage" => &["outage"],
         "add_evacuees" => &["count", "household_size", "mobility", "language", "admission_zone_ids", "approach_route_id", "person_context_overrides"],
         "depart_evacuees" => &["count", "include_initial"],
-        _ => return Err(unsupported()),
+        _ => return Err(Unread::Model("the core does not schedule the operator".to_owned())),
     };
-    if map.keys().any(|key| !allowed.contains(&&**key)) {
-        return Err(unsupported());
+    if let Some(extra) = map.keys().find(|key| !allowed.contains(&&***key)) {
+        return Err(Unread::Model(format!("{} is not one of them", py_repr(extra))));
     }
-    let int = |name: &str, low: i64, high: i64, default: Option<i64>| -> Result<i64> {
+    let int = |name: &str, low: i64, high: i64, default: Option<i64>| -> std::result::Result<i64, Unread> {
         match (map.get(name), default) {
             (Some(V::Int(value)), _) if (low..=high).contains(value) => Ok(*value),
             (None, Some(default)) => Ok(default),
-            _ => Err(unsupported()),
+            (None, None) => Err(Unread::Model(format!("{name} is missing"))),
+            _ => Err(Unread::Model(format!("{name} is not an integer from {low} to {high}"))),
         }
     };
     let mut found = Parameters::default();
@@ -738,13 +778,13 @@ fn parameters(effect: &Effect) -> Result<Parameters> {
         "add_toilet" => found.count = int("count", 1, 20, None)?,
         "water_outage" => {
             if !matches!(map.get("outage"), None | Some(V::Bool(true))) {
-                return Err(unsupported());
+                return Err(Unread::Model("outage is not true".to_owned()));
             }
         }
         "depart_evacuees" => {
             found.count = int("count", 1, 1000, None)?;
             if !matches!(map.get("include_initial"), None | Some(V::Bool(_))) {
-                return Err(unsupported());
+                return Err(Unread::Model("include_initial is not a bool".to_owned()));
             }
         }
         _ => {
@@ -753,38 +793,39 @@ fn parameters(effect: &Effect) -> Result<Parameters> {
             match map.get("mobility") {
                 None => {}
                 Some(V::Str(mobility)) if matches!(&**mobility, "independent" | "assisted" | "wheelchair") => {}
-                _ => return Err(unsupported()),
+                _ => return Err(Unread::Model("mobility is not independent, assisted or wheelchair".to_owned())),
             }
             match map.get("language") {
                 None => {}
                 Some(V::Str(language)) if is_stable_id(language) => {}
-                _ => return Err(unsupported()),
+                _ => return Err(Unread::Model("language is not a stable ID".to_owned())),
             }
+            let zone_ids = || Unread::Model("admission_zone_ids is not a list of at most 16 stable IDs, each once".to_owned());
             found.admission_zone_ids = match map.get("admission_zone_ids") {
                 None => Vec::new(),
                 Some(V::List(items)) if items.len() <= 16 => items
                     .iter()
                     .map(|item| match item {
                         V::Str(id) if is_stable_id(id) => Ok(id.clone()),
-                        _ => Err(unsupported()),
+                        _ => Err(zone_ids()),
                     })
-                    .collect::<Result<_>>()?,
-                Some(_) => return Err(unsupported()),
+                    .collect::<std::result::Result<_, Unread>>()?,
+                Some(_) => return Err(zone_ids()),
             };
             if found.admission_zone_ids.iter().collect::<BTreeSet<_>>().len() != found.admission_zone_ids.len() {
-                return Err(unsupported());
+                return Err(zone_ids());
             }
             found.approach_route_id = match map.get("approach_route_id") {
                 None | Some(V::Null) => None,
                 Some(V::Str(id)) if is_stable_id(id) => Some(id.clone()),
-                Some(_) => return Err(unsupported()),
+                Some(_) => return Err(Unread::Model("approach_route_id is not a stable ID".to_owned())),
             };
             // The people's contexts are a contract of their own, which the reading of a text
             // never gives.
             match map.get("person_context_overrides") {
                 None => {}
                 Some(V::List(items)) if items.is_empty() => {}
-                _ => return Err(Error::unsupported("arrivals with people's contexts are not checked in the browser")),
+                _ => return Err(Unread::Contexts),
             }
         }
     }

@@ -24,6 +24,7 @@ use crate::error::Error;
 use crate::interpret::{compile_offline, document_redacts, merge_objects, Compiling};
 use crate::plain::PlainRun;
 use crate::program::EffectProgram;
+use crate::text::py_repr;
 
 // The fields of a DraftPlan that are an EffectProgram's (`EffectProgram.model_fields`).
 const PROGRAM_FIELDS: [&str; 9] =
@@ -154,9 +155,12 @@ impl PreviewPlan {
 
     /// The answer and the draft of a typed program (#584): the program read and dumped by the
     /// core's contract (400 `invalid_effect_program` with the contract's reason where it refuses
-    /// it) and checked on the branch's Run. No text is read and no LLM is asked: the answer is
-    /// `compiled`, with the program's support mode and its narrative as the mechanism, no
-    /// fallback and no usage.
+    /// it) and checked on the branch's Run. An effect the checks refuse on every world (an
+    /// operator the core does not schedule, parameters its operator's model refuses:
+    /// `Effect::refusal`) is the contract's refusal too, with which effect and why, not the
+    /// checks' `Unsupported` (the server's 500, #644). No text is read and no LLM is asked: the
+    /// answer is `compiled`, with the program's support mode and its narrative as the mechanism,
+    /// no fallback and no usage.
     fn answer_program(&self, run: &mut PlainRun, preview_id: &str, program: &Value) -> Answer<(Vec<u8>, Option<Vec<u8>>)> {
         let mut raw = Vec::new();
         write_value(&mut raw, program);
@@ -165,6 +169,10 @@ impl PreviewPlan {
             Err(Error::Value(reason)) => return Err(Refusal::new(400, reason, Some("invalid_effect_program")).into()),
             Err(error) => return Err(error.into()),
         };
+        if let Some((effect, reason)) = program.effects.iter().find_map(|effect| Some((effect, effect.refusal()?))) {
+            let reason = format!("invalid EffectProgram: effect {} {reason}", py_repr(&effect.effect_id));
+            return Err(Refusal::new(400, reason, Some("invalid_effect_program")).into());
+        }
         let mut base = Obj::new();
         base.raw("choices", b"[]".to_vec()).bool("fallback_used", false).raw("limitations", b"[]".to_vec());
         base.str("mechanism_summary", &program.narrative).raw("questions", b"[]".to_vec()).str("status", "compiled");

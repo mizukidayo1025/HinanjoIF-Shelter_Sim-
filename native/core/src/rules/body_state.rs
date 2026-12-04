@@ -388,8 +388,8 @@ fn pair_key(first: &str, second: &str) -> Option<Arc<str>> {
 
 fn config_float(config: &V, name: &str) -> Result<f64> {
     if let V::Map(map) = config {
-        if let Some(V::Float(value)) = map.get(name) {
-            return Ok(*value);
+        if let Some(value) = map.get(name).and_then(kit::config_number) {
+            return Ok(value);
         }
     }
     Err(Error::unsupported("a body config value is not a float"))

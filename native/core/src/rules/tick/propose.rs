@@ -18,7 +18,7 @@ use crate::host::{Holding, Host};
 use crate::routes::{Router, Which};
 use crate::rules::behavior::{self, Proposal as Proposed};
 use crate::rules::decisions::{self, Recording, LIFECYCLE, MEMORY, NOT_AFTER};
-use crate::rules::kit::{Held, Kept};
+use crate::rules::kit::{self, Held, Kept};
 use crate::rules::proposals::{
     self, Action, Applied, Asked, Information, Inputs, Proposal, Seek, Sleep, Trips, Walk, INFORMATION, MANAGER_UNREAD, THRESHOLD_UNREAD,
 };
@@ -348,7 +348,7 @@ fn seek_of<C: WorldCell, H: Host, R: RunCell>(tick: &mut Tick<'_, C, H, R>, hold
         _ => Some(Information {
             threshold: match policies.information.config() {
                 Ok(Some(config)) => match config.get("query_threshold") {
-                    Ok(Read::Value(V::Float(threshold))) => Some(*threshold),
+                    Ok(Read::Value(threshold)) => kit::config_number(threshold),
                     _ => None,
                 },
                 _ => None,

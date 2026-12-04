@@ -7712,7 +7712,7 @@
   "text-toilets-twenty": {
    "answer": {
     "approval_blockers": [],
-    "approved_hash": "68820cbc99c31cbe0ec189931ee6cb21d6efce0453473f9f0769a9c8bb8931af",
+    "approved_hash": "b41088ddd50c20948a0d27e5a8d0c55304a720303dcf54ee9a5159a678f99e3d",
     "can_start": true,
     "geometry_hash": "c17f8ff9e18fb709f01d9fae6f2fb26d5e4bb7f6cf789a1ee95d38e30f707df3",
     "llm_usage": {
@@ -7818,7 +7818,7 @@
     ]
    },
    "body": {
-    "text": "墨田区で地震。避難者300人、2日間。20基のトイレ。"
+    "text": "墨田区で地震。避難者300人、2日間。20基の多目的トイレ。"
    },
    "facility_design": {
     "length": 35234,
@@ -7862,7 +7862,7 @@
      "provenance.population_generation": "2f205aa6f9d9b2c3",
      "provenance.profile_generation": "5ebe7b6e7dad6793",
      "provenance.region_research": "403757ff23664ceb",
-     "provenance.scenario_input": "229635c9e1c761cc",
+     "provenance.scenario_input": "2110627bfee42712",
      "provenance.sources": "38d1295b44b15d04",
      "provenance.unknown_initial_stock": "b5bea41b6c623f7c",
      "scheduled_events": "4f53cda18c2baa0c",
@@ -7871,7 +7871,7 @@
      "zone_edges": "3b27b26d7eb90c53",
      "zones": "dfa4afba9cf87ef5"
     },
-    "sha256": "68820cbc99c31cbe0ec189931ee6cb21d6efce0453473f9f0769a9c8bb8931af"
+    "sha256": "b41088ddd50c20948a0d27e5a8d0c55304a720303dcf54ee9a5159a678f99e3d"
    },
    "status": 200
   },
@@ -7880,7 +7880,7 @@
     "approval_blockers": [
      "移動支援ニーズのある避難者が生成されています。アクセシブルトイレとして識別された設備がありません。経路幅と設備を確認するまでシミュレーションを開始できません。"
     ],
-    "approved_hash": "cb4c1a52186c07ba1c387882b1fe6078db201b516a3465ae54367be3376f5a6f",
+    "approved_hash": "eaf5904148ff6688f5bd29e65f35d48ed649c0c924c1d9fc916c8ce7b31e2450",
     "can_start": false,
     "geometry_hash": "56e420176d3f6acf106380e3a5869485ff3d43e6777e5c446b1892fab348e1dc",
     "llm_usage": {
@@ -7987,7 +7987,7 @@
     ]
    },
    "body": {
-    "text": "墨田区で地震。避難者30人、1日。トイレ0基。"
+    "text": "墨田区で地震。避難者30人、1日。多目的トイレ0基。"
    },
    "facility_design": {
     "length": 20057,
@@ -8018,7 +8018,7 @@
      "provenance.population_generation": "8d3ac9c1170da11a",
      "provenance.profile_generation": "c2a45ef7d4535fef",
      "provenance.region_research": "403757ff23664ceb",
-     "provenance.scenario_input": "43105b5500a035ab",
+     "provenance.scenario_input": "569b3d3ecd1b6103",
      "provenance.sources": "38d1295b44b15d04",
      "provenance.unknown_initial_stock": "b5bea41b6c623f7c",
      "scheduled_events": "4f53cda18c2baa0c",
@@ -8027,7 +8027,7 @@
      "zone_edges": "3b27b26d7eb90c53",
      "zones": "f9cf83cd6c9ebe81"
     },
-    "sha256": "cb4c1a52186c07ba1c387882b1fe6078db201b516a3465ae54367be3376f5a6f"
+    "sha256": "eaf5904148ff6688f5bd29e65f35d48ed649c0c924c1d9fc916c8ce7b31e2450"
    },
    "status": 200
   },

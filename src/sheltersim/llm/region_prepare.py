@@ -42,6 +42,30 @@ _DISASTER_TERMS = (
     ("heavy_snow", ("大雪", "豪雪")),
     ("heatwave", ("猛暑", "熱波")),
 )
+# The prefectures a municipality's name starts with (#694): only these, not the words before a 県.
+_PREFECTURES = (
+    "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県", "茨城県", "栃木県",
+    "群馬県", "埼玉県", "千葉県", "東京都", "神奈川県", "新潟県", "富山県", "石川県", "福井県",
+    "山梨県", "長野県", "岐阜県", "静岡県", "愛知県", "三重県", "滋賀県", "京都府", "大阪府",
+    "兵庫県", "奈良県", "和歌山県", "鳥取県", "島根県", "岡山県", "広島県", "山口県", "徳島県",
+    "香川県", "愛媛県", "高知県", "福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県",
+    "鹿児島県", "沖縄県",
+)  # fmt: skip
+# The seasons a text states (#696): the kanji on its own (not inside a word of kanji such as
+# 秋田 or 春日部; 季 or 期 may follow it), or the English word.
+_SEASON_TERMS = (
+    ("spring", "春", ("spring",)),
+    ("summer", "夏", ("summer",)),
+    ("autumn", "秋", ("autumn", "fall")),
+    ("winter", "冬", ("winter",)),
+)
+# The staff count, written after (`5人の職員`) or before (`職員5人`) its noun (#695).
+_STAFF_PATTERN = (
+    r"([0-9]+)\s*(?:人|名)\s*(?:の)?\s*(?:職員|スタッフ)"
+    r"|(?:職員|スタッフ)\s*[:：=]?\s*([0-9]+)\s*(?:人|名)"
+)
+# The words of an accessible toilet; a toilet without one is not counted as accessible (#695).
+_ACCESSIBLE_TOILET = r"(?:車いす|車椅子|バリアフリー|多目的|多機能)"
 
 
 class ScenarioIntentParse(RegionModel):
@@ -210,15 +234,30 @@ def _parse_explicit_fields(text: str) -> dict[str, Any]:
     municipality_code = re.search(r"(?:自治体|市町村)コード\s*[:：=]?\s*(\d{5})(?!\d)", text)
     if municipality_code:
         values["municipality_code"] = municipality_code.group(1)
-    population = re.search(r"([0-9][0-9,]*)\s*(?:人|名|people|evacuees)", text, re.IGNORECASE)
+    # The first count of people that is not the staff count (#695).
+    population = next(
+        (
+            match
+            for match in re.finditer(
+                rf"{_STAFF_PATTERN}|([0-9][0-9,]*)\s*(?:人|名|people|evacuees)",
+                text,
+                re.IGNORECASE,
+            )
+            if match.group(3) is not None
+        ),
+        None,
+    )
     if population:
-        values["evacuees"] = int(population.group(1).replace(",", ""))
-    duration = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:日間|日|days?|d)", text, re.IGNORECASE)
+        values["evacuees"] = int(population.group(3).replace(",", ""))
+    # Not the day of a date (`1月1日`), nor a number before another word with d, h or w (#695).
+    duration = re.search(
+        r"(?<![0-9])(?<!月)([0-9]+(?:\.[0-9]+)?)\s*(?:日間|日|days?\b|d\b)", text, re.IGNORECASE
+    )
     if duration:
         values["duration_days"] = float(duration.group(1))
     else:
-        hours = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:時間|hours?|h)", text, re.IGNORECASE)
-        weeks = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:週間|weeks?|w)", text, re.IGNORECASE)
+        hours = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:時間|hours?\b|h\b)", text, re.IGNORECASE)
+        weeks = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:週間|weeks?\b|w\b)", text, re.IGNORECASE)
         if hours:
             values["duration_days"] = float(hours.group(1)) / 24
         elif weeks:
@@ -227,18 +266,18 @@ def _parse_explicit_fields(text: str) -> dict[str, Any]:
     if area:
         values["gross_area_m2"] = float(area.group(1).replace(",", ""))
     accessible = re.search(
-        r"([0-9]+)\s*(?:基|台)\s*(?:の)?\s*(?:車いす|車椅子|バリアフリー)?\s*(?:トイレ|便所)", text
+        rf"([0-9]+)\s*(?:基|台)\s*(?:の)?\s*{_ACCESSIBLE_TOILET}\s*(?:トイレ|便所)", text
     )
     if accessible is None:
         accessible = re.search(
-            r"(?:車いす|車椅子|バリアフリー)?\s*(?:トイレ|便所)\s*([0-9]+)\s*(?:基|台)",
+            rf"{_ACCESSIBLE_TOILET}\s*(?:トイレ|便所)\s*([0-9]+)\s*(?:基|台)",
             text,
         )
     if accessible:
         values["accessible_toilet_count"] = int(accessible.group(1))
-    staff = re.search(r"([0-9]+)\s*(?:人|名)\s*(?:の)?\s*(?:職員|スタッフ)", text)
+    staff = re.search(_STAFF_PATTERN, text)
     if staff:
-        values["staff_count"] = int(staff.group(1))
+        values["staff_count"] = int(staff.group(1) or staff.group(2))
     water = re.search(
         r"(?:飲料水|備蓄水|水(?:の在庫|在庫)?|water(?: stock)?)"
         r"\s*[:：=]?\s*([0-9][0-9,.]*)\s*(ml|mL|リットル|ℓ|L|l)",
@@ -270,13 +309,10 @@ def _parse_explicit_fields(text: str) -> dict[str, Any]:
     seed = re.search(r"(?:seed|シード)\s*[:=]?\s*([0-9]+)", text, re.IGNORECASE)
     if seed:
         values["seed"] = int(seed.group(1))
-    for season, terms in (
-        ("spring", ("春", "spring")),
-        ("summer", ("夏", "summer")),
-        ("autumn", ("秋", "autumn", "fall")),
-        ("winter", ("冬", "winter")),
-    ):
-        if any(term.casefold() in text.casefold() for term in terms):
+    for season, kanji, words in _SEASON_TERMS:
+        if re.search(rf"(?<![一-龥]){kanji}(?:[季期]|(?![一-龥]))", text) or re.search(
+            rf"\b(?:{'|'.join(words)})\b", text, re.IGNORECASE
+        ):
             values["season"] = season
             break
     for canonical, terms in _DISASTER_TERMS:
@@ -303,9 +339,11 @@ def _parse_explicit_fields(text: str) -> dict[str, Any]:
 
 
 def _extract_municipality(text: str) -> str | None:
+    # A prefecture, then the first municipality after it and a ward right after that (大阪市北区),
+    # not a later 区 or 町 after a particle (益城町の小学校区, #694).
     region_match = re.search(
-        r"(?:北海道|東京都|京都府|大阪府|[一-龥ぁ-んァ-ヴー]{2,4}県)"
-        r"(?:[一-龥ぁ-んァ-ヴー0-9]+(?:市|区|町|村))?",
+        rf"(?:{'|'.join(_PREFECTURES)})"
+        r"(?:[一-龥ぁ-んァ-ヴー0-9]+?(?:市|区|町|村)(?:[一-龥ァ-ヴー0-9]*(?:市|区|町|村))?)?",
         text,
     )
     if region_match:
@@ -381,7 +419,7 @@ def _merge_operational_conditions(
     for list_key in ("equipment", "scheduled"):
         left = explicit.get(list_key, [])
         right = extracted.get(list_key, [])
-        if isinstance(left, list) and isinstance(right, list):
+        if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
             identity_field = "facility_id" if list_key == "equipment" else None
             if identity_field:
                 by_id = {
@@ -407,9 +445,13 @@ def _merge_condition_object(explicit: dict[str, Any], extracted: dict[str, Any])
     for key, value in explicit.items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _merge_condition_object(value, merged[key])
-        elif isinstance(value, list) and value and isinstance(merged.get(key), list):
+        elif (
+            isinstance(value, (list, tuple))
+            and value
+            and isinstance(merged.get(key), (list, tuple))
+        ):
             merged[key] = value
-        elif value not in (None, "", [], {}):
+        elif value not in (None, "", [], (), {}):
             merged[key] = value
         elif key not in merged:
             merged[key] = value

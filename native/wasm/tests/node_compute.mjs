@@ -19,6 +19,11 @@
 //   next start calls it `interrupted`, and resuming goes on from its head.
 // - Computed so in pieces, the Run's stored world, log and samples read back to the digests of
 //   the sample's Run (same Scenario, same seed), and its frames are the sample's.
+// - Two tabs compute two branches of one Run: the Run stays `running` while either computes, so the
+//   tab whose branch ended first cannot delete the Run the other still computes (#636).
+// - A file that takes only part of a write's bytes (OPFS's access handle returns the count): the
+//   rest is written again, and where the file takes no more the computation fails at that write
+//   with the branch's record still at a head its stored Run reads, to go on from later (#637).
 // - A Run computed with another model version is view-only: resume is refused with the core's
 //   text; its timeline and replay show its saved points, a minute between them rounded down as D2
 //   of the model versions says (#368).
@@ -345,6 +350,153 @@ let stoppedAt;
   check(items(ours, RUN) === items(theirs, SAMPLE) && ours.coverage?.count === theirs.coverage?.count, "the history is not the sample's");
   console.log(`saved points ${saved.length}; computed ${JSON.stringify(browser.computing.done.map(({ from, target, reached, status, ms }) => ({ from, target, reached, status, s: +(ms / 1000).toFixed(2) })))}`);
 }
+// 5. Two tabs compute two branches of one Run (#636). Each tab is a BrowserApi; they share the
+// store and the Web Locks. The Run's status is the summary of its branches' (the native store's
+// `set_branch_status`): `running` while any of them is, so the tab whose branch ended first can
+// neither delete the Run nor cancel what the other tab computes.
+{
+  const TWO = "run-two-tabs";
+  check((await makeComputeRun({ wasm, tree, projectId: PROJECT, runId: TWO }))?.runId === TWO, "the Run of two branches was not made");
+  // A second branch at minute 0 with main's stored Run: a branch another tab can compute.
+  const start = await store.branchRecord(tree, PROJECT, TWO, "main");
+  for (const name of ["journal.jsonl", "data.pack"]) await tree.write([PROJECT, "runs", TWO, "branches", "side", name], await tree.read([PROJECT, "runs", TWO, "branches", "main", name]));
+  for (const branch_id of ["main", "side"]) await store.writeBranch(tree, PROJECT, TWO, { ...start, branch_id, status: "paused" });
+  // Tab A is held between its chunks from its third pause until it is let go.
+  let letGo = null;
+  let pauses = 0;
+  let held = null;
+  const reached = new Promise((resolve) => {
+    held = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    letGo = resolve;
+  });
+  const pauseA = () => {
+    if (++pauses === 3) {
+      held();
+      return gate;
+    }
+    return new Promise((resolve) => setImmediate(resolve));
+  };
+  const tabA = new api.BrowserApi({ wasm, tree, branchLock: lockSet.branchLock, chunkTicks, pause: pauseA });
+  const tabB = new api.BrowserApi({ wasm, tree, branchLock: lockSet.branchLock, chunkTicks, pause });
+  const at = `/api/v1/projects/${PROJECT}/runs/${TWO}`;
+  const send = (tab, path, body) => tab.answer({ method: "POST", path: `${at}${path}`, body: JSON.stringify(body) });
+  const run = async () => JSON.parse((await tabB.answer({ method: "GET", path: at, search: "" })).body);
+  const statuses = async () => {
+    const { status, branches } = await run();
+    return JSON.stringify([status, ...branches.map((branch) => `${branch.branch_id} ${branch.status}`)]);
+  };
+  const finished = async (tab) => {
+    for (const job of [...tab.computing.jobs.values()]) await job.finished;
+  };
+
+  const resumedA = await send(tabA, "/resume", { branch_id: "main", target_minute: DURATION });
+  check(resumedA.status === 200, `tab A resumes main: ${resumedA.status} ${resumedA.body}`);
+  await reached;
+  const target = SAVE + 20;
+  const resumedB = await send(tabB, "/resume", { branch_id: "side", target_minute: target });
+  check(resumedB.status === 200, `tab B resumes side: ${resumedB.status} ${resumedB.body}`);
+  await finished(tabB);
+  // Tab B's branch ended (paused at its target); tab A still computes main.
+  check((await statuses()) === '["running","main running","side paused"]', `while tab A computes: ${await statuses()}`);
+  check((await store.branchRecord(tree, PROJECT, TWO, "side")).computed_until === target, "tab B's branch is not at its target");
+  check(tabA.computing.jobs.has(`${PROJECT}/${TWO}/main`), "tab A's computation ended early");
+  const refusedDelete = await send(tabB, "/delete", { confirmation: TWO });
+  check(refusedDelete.status === 409 && JSON.parse(refusedDelete.body).error === "deletion needs run ID confirmation and an inactive run", `tab B deletes a Run tab A computes: ${refusedDelete.status} ${refusedDelete.body}`);
+  check((await tree.read([PROJECT, "runs", TWO, "run.json"])) !== null, "the Run tab A computes was removed");
+  const refusedCancel = await send(tabB, "/cancel", {});
+  check(refusedCancel.status === 409 && JSON.parse(refusedCancel.body).code === "run_worker_busy", `tab B cancels what tab A computes: ${refusedCancel.status} ${refusedCancel.body}`);
+
+  // Tab A goes on to the end: the Run takes its branch's status, as no branch computes now.
+  letGo();
+  await finished(tabA);
+  check((await statuses()) === '["completed","main completed","side paused"]', `after tab A ended: ${await statuses()}`);
+  check((await store.branchRecord(tree, PROJECT, TWO, "main")).computed_until === DURATION && tabA.computing.done.at(-1)?.error === null, `tab A's computation: ${JSON.stringify(tabA.computing.done.at(-1))}`);
+  const deleted = await send(tabB, "/delete", { confirmation: TWO });
+  check(deleted.status === 200 && deleted.body === `{"deleted":"${TWO}"}`, `delete once nothing computes: ${deleted.status} ${deleted.body}`);
+  check(![...tree.files.keys()].some((path) => path.startsWith(`${PROJECT}/runs/${TWO}/`)), "files of the deleted Run are left");
+  check(tree.openFiles.size === 0, `files left open: ${[...tree.openFiles]}`);
+  tabA.close();
+  tabB.close();
+}
+
+// 6. A file that takes only part of a write's bytes (#637): OPFS's access handle returns how many
+// it wrote. Here the branch's files do the same for one write: the first half of its bytes; with
+// `full`, nothing from then on (the disk is full).
+{
+  const SHORT = "run-short-write";
+  check((await makeComputeRun({ wasm, tree, projectId: PROJECT, runId: SHORT }))?.runId === SHORT, "the Run of the short writes was not made");
+  const at = `/api/v1/projects/${PROJECT}/runs/${SHORT}`;
+  const fault = { name: null, nth: 0, full: false, writes: 0, short: null };
+  const arm = (name, nth, full) => Object.assign(fault, { name, nth, full, writes: 0, short: null });
+  const folder = tree.folder;
+  tree.folder = async (path) => {
+    const backend = await folder(path);
+    if (path.join("/") !== `${PROJECT}/runs/${SHORT}/branches/main`) return backend;
+    return {
+      async open(name, options) {
+        const file = await backend.open(name, options);
+        return {
+          ...file,
+          write(bytes, offset) {
+            if (name !== fault.name || ++fault.writes < fault.nth) return file.write(bytes, offset);
+            if (fault.writes > fault.nth) return fault.full ? 0 : file.write(bytes, offset);
+            fault.short = { given: bytes.length, written: file.write(bytes.subarray(0, bytes.length >> 1), offset) };
+            return fault.short.written;
+          },
+        };
+      },
+    };
+  };
+  const resumeTo = async (target) => {
+    const answer = await browser.answer({ method: "POST", path: `${at}/resume`, body: JSON.stringify({ branch_id: "main", target_minute: target }) });
+    check(answer.status === 200, `resume to ${target}: ${answer.status} ${answer.body}`);
+    for (const job of [...browser.computing.jobs.values()]) await job.finished;
+    const { status, branches } = JSON.parse((await browser.answer({ method: "GET", path: at, search: "" })).body);
+    return { status, main: branches[0], job: browser.computing.done.at(-1) };
+  };
+  const backend = await store.branchBackend(tree, PROJECT, SHORT, "main");
+
+  const paused = await resumeTo(first);
+  check(paused.status === "paused" && paused.main.computed_until === first, `to the first target: ${JSON.stringify(paused.main)}`);
+
+  // The journal takes half of a line and then nothing: the computation fails at that write. The
+  // record stays at the head it had, a line the stored Run reads, and its frame is answered.
+  arm("journal.jsonl", 2, true);
+  const logged = console.error;
+  console.error = () => {};
+  let failed;
+  try {
+    failed = await resumeTo(DURATION);
+  } finally {
+    console.error = logged;
+  }
+  check(fault.short !== null && fault.short.written < fault.short.given, `no write of the journal was cut short: ${JSON.stringify(fault.short)}`);
+  check(failed.status === "failed" && failed.main.status === "failed" && /took \d+ of the \d+ bytes of a write/.test(failed.job.error ?? ""), `a journal that takes no more: ${failed.status} ${JSON.stringify(failed.job)}`);
+  check(failed.main.computed_until === first && failed.main.checkpoint_hash === paused.main.checkpoint_hash, `the head after the write that failed: ${JSON.stringify(failed.main)}`);
+  check((await compute.readHeads(wasm, backend)).some((head) => head.head === failed.main.checkpoint_hash && head.minute === first), "the record's head is not a line the stored Run reads");
+  {
+    const frame = await browser.answer({ method: "GET", path: `${at}/branches/main/timeline`, search: `?minute=${first}` });
+    check(frame.status === 200 && JSON.parse(frame.body).minute === first, `timeline at the head after the write that failed: ${frame.status}`);
+  }
+
+  // Space again. Going on cuts the half line off; data.pack then takes half of a piece and the
+  // rest when it is written again: the Run reaches the sample's digests.
+  arm("data.pack", 2, false);
+  const ended = await resumeTo(DURATION);
+  check(fault.short !== null && fault.short.written < fault.short.given, `no write of data.pack was cut short: ${JSON.stringify(fault.short)}`);
+  check(ended.status === "completed" && ended.main.computed_until === DURATION && ended.job.error === null, `on to the end: ${ended.status} ${JSON.stringify(ended.job)}`);
+  tree.folder = folder;
+  const back = await runs.readAndVerify({ wasm, backend });
+  check(back.complete && back.verified && !back.torn, `the Run of the short writes does not read back: ${JSON.stringify(back.mismatches)} torn ${back.torn}`);
+  const reader = await runs.RunReader.open({ wasm, backend });
+  const end = reader.end();
+  reader.close();
+  check(JSON.stringify(end.parts) === JSON.stringify(sampleEnd.end.parts) && end.metrics === sampleEnd.end.metrics, "the Run of the short writes does not reach the sample's digests");
+  check(tree.openFiles.size === 0, `files left open: ${[...tree.openFiles]}`);
+}
+
 // A Run computed with another model version (engine 1: no engine items recorded) is view-only.
 {
   const raw = bundlePath === null ? readFileSync(join(here, "..", "..", "core", "tests", "data", "tick_core.json")) : null;

@@ -14,8 +14,11 @@
 // Storage is a backend: `opfsBackend` (the browser's origin private file system, through the
 // synchronous access handles a dedicated Worker has) or `memoryBackend` (Node's tests). A backend
 // opens a file by name; a file has size(), read(at, length), write(bytes, at), truncate(size),
-// flush() and close(), all synchronous. A fork's Run reads its parent's pieces: a reader is given
-// `parent(branchId)`, which gives the backend of a branch of the same Run.
+// flush() and close(), all synchronous. `write` returns the number of bytes it wrote, which may be
+// fewer than it was given (OPFS's access handle, after a failure part way): the writers here write
+// the rest again and stop at a write that writes nothing (`writeAll`, #637). A fork's Run reads
+// its parent's pieces: a reader is given `parent(branchId)`, which gives the backend of a branch
+// of the same Run.
 //
 // The computing procedure (going on from a branch's head in chunks, a fork, a question's turn, the
 // start, the recovery of an interrupted branch, a Run computed from minute 0: #476) is the core's
@@ -102,6 +105,21 @@ export function opfsBackend(directory) {
   };
 }
 
+/// Writes all of `bytes` to `file` at `at`. A file's `write` may write fewer bytes than it was given
+/// and return that count: the rest is written again from where it stopped, and a write that writes
+/// nothing is an error. So a piece's place or a journal line is never settled on bytes that are
+/// not in the file (#637).
+function writeAll(file, bytes, at) {
+  let written = 0;
+  while (written < bytes.length) {
+    const count = file.write(bytes.subarray(written), at + written);
+    if (!Number.isInteger(count) || count <= 0 || count > bytes.length - written) {
+      throw new Error(`a stored Run's file took ${written} of the ${bytes.length} bytes of a write`);
+    }
+    written += count;
+  }
+}
+
 /// The JSON object of an encoded journal line (its JSON, a tab, its sha256, "\n").
 const lineObject = (bytes) => JSON.parse(decoder.decode(bytes.subarray(0, bytes.lastIndexOf(9))));
 
@@ -162,13 +180,13 @@ export class RunWriter {
         }
         const started = performance.now();
         const offset = this.data.size();
-        this.data.write(stored, offset);
+        writeAll(this.data, stored, offset);
         this.data.flush();
         this.writeMs += performance.now() - started;
         line = this.core.commitPiece(offset, stored.length);
       }
       const started = performance.now();
-      this.journal.write(line, this.journal.size());
+      writeAll(this.journal, line, this.journal.size());
       this.journal.flush();
       this.writeMs += performance.now() - started;
       this.lastLine = line;
@@ -385,7 +403,7 @@ export class StepHost {
         const file = await this.file(open, step, DATA);
         started = performance.now();
         const offset = file.size();
-        file.write(stored, offset);
+        writeAll(file, stored, offset);
         file.flush();
         this.writeMs += performance.now() - started;
         return this.call(() => procedure.givePlace(offset, stored.length));
@@ -394,7 +412,7 @@ export class StepHost {
         const line = procedure.line();
         const file = await this.file(open, step, JOURNAL);
         const started = performance.now();
-        file.write(line, file.size());
+        writeAll(file, line, file.size());
         file.flush();
         this.writeMs += performance.now() - started;
         this.lastLine = line;

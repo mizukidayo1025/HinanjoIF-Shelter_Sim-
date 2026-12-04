@@ -84,6 +84,14 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    /// Whether the two receipts are of one point: the same branch, minute and state there. The
+    /// parent's head when the child was made (`checkpoint_hash`) is not the point's: it moves as
+    /// the parent is computed on, so siblings forked at one point at different times differ in it
+    /// (#651).
+    fn same_point(&self, other: &Receipt) -> bool {
+        self.branch_id == other.branch_id && self.minute == other.minute && self.state_hash == other.state_hash
+    }
+
     pub fn json(&self) -> Vec<u8> {
         let mut receipt = Obj::new();
         receipt.str("branch_id", &self.branch_id).int("minute", self.minute).str("state_hash", &self.state_hash);
@@ -127,11 +135,15 @@ impl Comparison {
         Ok(Comparison::of_receipts(branch_ids, common_range, receipts))
     }
 
-    /// The comparison of branches whose fork receipts the caller has read already.
+    /// The comparison of branches whose fork receipts the caller has read already. They share
+    /// their origin where one of the receipts is a point each branch was forked at
+    /// (`Receipt::same_point`) or is the branch of: each receipt is tried, so the order the
+    /// branches are named in does not change it (#651).
     pub fn of_receipts(branch_ids: Vec<String>, common_range: (i64, i64), receipts: Vec<Option<Receipt>>) -> Comparison {
-        let origin = receipts.iter().flatten().next();
-        let paired =
-            origin.is_some_and(|origin| branch_ids.iter().zip(&receipts).all(|(id, receipt)| receipt.as_ref() == Some(origin) || *id == origin.branch_id));
+        let shared = |origin: &Receipt| {
+            branch_ids.iter().zip(&receipts).all(|(id, receipt)| receipt.as_ref().is_some_and(|receipt| receipt.same_point(origin)) || *id == origin.branch_id)
+        };
+        let paired = receipts.iter().flatten().any(shared);
         Comparison { branch_ids, common_range, receipts, paired }
     }
 

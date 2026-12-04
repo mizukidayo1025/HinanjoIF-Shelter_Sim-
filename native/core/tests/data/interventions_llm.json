@@ -142,7 +142,7 @@
       "output_tokens": 5,
       "text": "{\"claims\": [{\"evidence\": [{\"alias\": \"S2\", \"field\": \"unit_note\", \"value\": \"stress_mean and staff_load_ratio are ratios from 0 to 1; minutes are minutes from the start of the run.\"}]}, {\"evidence\": [{\"alias\": \"S1\", \"field\": \"food_meal_units_remaining\", \"value\": \"103\"}]}], \"explanations\": [{\"kind\": \"hypothesis\", \"text\": \"待ちの長さは処理能力に関係する可能性があります。\", \"evidence\": [{\"alias\": \"S1\", \"field\": \"food_meal_units_remaining\", \"value\": \"103\"}]}]}"
      },
-     "task_sha256": "a644afb6f1ca8607a4622afe0529ff90020205581ec894ccc2c8df609dc53cea"
+     "task_sha256": "3eccae87c988816ef4d77cd26a3e679e8ca9395b1c3296e49e1cec4eb3f86a94"
     }
    ],
    "name": "question with the LLM {\"question\": \"連絡先 a@b.cc agent A001 は?\", \"run_id\": \"other\"}",
@@ -348,6 +348,6 @@
   "なぜそうなった?",
   "分岐と比べると?",
   "答えの形が違うと?",
-  "連絡先 [[selected entity]edacted-email] [selected entity] は?"
+  "連絡先 [redacted-email] [selected entity] は?"
  ]
 }

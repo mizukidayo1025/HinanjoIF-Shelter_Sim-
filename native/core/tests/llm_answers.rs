@@ -392,3 +392,156 @@ fn the_relay_s_catalog_is_current_and_the_core_s_tasks_fit_it() {
     let Step::Ask(repair) = compiling.read(Some(&compiler_reply(&toilets(&zone, json!({"end_minute": 20})), false))).unwrap() else { panic!("no repair") };
     fits_catalog(&serde_json::from_slice(&repair).unwrap());
 }
+
+/// The request's ids are hidden where they stand as words of their own, not inside the words that
+/// hold their letters (#595). The screen's default branch is "main": "remaining" and the KPI
+/// water_ml_remaining stay as asked, and the KPI the question names is quoted; "main" as a word
+/// of its own is the branch's id and is hidden.
+#[test]
+fn a_question_keeps_words_that_hold_the_branch_s_id() {
+    let frame = r#"{"branch_id":"main","kpis":{"minute_index":30,"stress_mean":0.25,"water_ml_remaining":1500},"people":[{"id":"agent-7","activity":"rest"}],"events":[]}"#;
+    let ask = |question: &str| {
+        let body = json!({"question": question}).to_string();
+        let mut plan = QuestionPlan::new(Some(body.as_bytes()), "backup-0f2c", "run-1a2b", "main").unwrap();
+        let branch = br#"{"branch_id":"main","computed_until":30,"fork_minute":0,"checkpoint_hash":"h","schema_version":1,"status":"completed"}"#.to_vec();
+        plan.check_branch(&RunFiles { run: None, branches: vec![("main".to_owned(), branch)] }).unwrap();
+        plan.evidence(SCENARIO.as_bytes()).unwrap();
+        assert!(plan.check_frame(frame.as_bytes()).unwrap().is_empty());
+        plan.ask(frame.as_bytes(), &KpiTable::new(), None, None, SCENARIO.as_bytes(), &[], &"a".repeat(24)).unwrap()
+    };
+    let questions = ["water_ml_remaining は?", "How much water is remaining?", "Is main done? main_x"];
+    let mut kept = Vec::new();
+    for question in questions {
+        let asking = ask(question);
+        let task: Value = serde_json::from_slice(&asking.task_json().unwrap()).unwrap();
+        let input: Value = serde_json::from_str(task["input_text"].as_str().unwrap()).unwrap();
+        let (_, turn) = answered(&asking, Some(&reply(&json!({"claims": [], "explanations": []}), false)));
+        kept.push((input["question"].as_str().unwrap().to_owned(), turn["question"].as_str().unwrap().to_owned()));
+    }
+    let (answer, _) = answered(&ask("water_ml_remaining は?"), Some(&reply(&json!({"claims": [], "explanations": []}), false)));
+    let expected: Vec<(String, String)> = ["water_ml_remaining は?", "How much water is remaining?", "Is [selected entity] done? main_x"]
+        .iter()
+        .map(|question| (question.to_string(), question.to_string()))
+        .collect();
+    assert_eq!((kept, &answer["answer"]), (expected, &json!("記録値 · Boundary KPI · 30 · 残り水量 (ml) = 1500")));
+}
+
+/// A short id is hidden only as a word of its own, and never inside a mark already put: the run
+/// "r" left "[redacted-email]" as "[[selected entity]edacted-email]" (#595).
+#[test]
+fn a_short_id_is_hidden_only_where_it_stands_alone() {
+    let body = json!({"question": "連絡先 a@b.cc の r と p は? r2d2"}).to_string();
+    let mut plan = QuestionPlan::new(Some(body.as_bytes()), "p", "r", "main").unwrap();
+    let frame = r#"{"branch_id":"main","kpis":{"minute_index":30,"stress_mean":0.25},"people":[],"events":[]}"#;
+    let branch = br#"{"branch_id":"main","computed_until":30,"fork_minute":0,"checkpoint_hash":"h","schema_version":1,"status":"completed"}"#.to_vec();
+    plan.check_branch(&RunFiles { run: None, branches: vec![("main".to_owned(), branch)] }).unwrap();
+    plan.evidence(SCENARIO.as_bytes()).unwrap();
+    assert!(plan.check_frame(frame.as_bytes()).unwrap().is_empty());
+    let asking = plan.ask(frame.as_bytes(), &KpiTable::new(), None, None, SCENARIO.as_bytes(), &[], &"a".repeat(24)).unwrap();
+    let task: Value = serde_json::from_slice(&asking.task_json().unwrap()).unwrap();
+    let input: Value = serde_json::from_str(task["input_text"].as_str().unwrap()).unwrap();
+    assert_eq!(input["question"], "連絡先 [redacted-email] の [selected entity] と [selected project] は? r2d2");
+}
+
+/// A frame whose events (`ev-1` to `ev-8`) are at the minutes 11 to 18, without a selected person.
+fn asking_events(question: &str) -> sheltersim_core::answers::questions::Asking {
+    let events: Vec<Value> = (1..=8)
+        .map(|n| json!({"event_id": format!("ev-{n}"), "minute": 10 + n, "event_type": "social_interaction", "status": "applied", "actors": ["agent-7"]}))
+        .collect();
+    let frame =
+        json!({"branch_id": "main", "kpis": {"minute_index": 30, "stress_mean": 0.25, "toilet_queue_length": 3}, "people": [], "events": events}).to_string();
+    let body = json!({"question": question}).to_string();
+    let mut plan = QuestionPlan::new(Some(body.as_bytes()), "p", "r", "main").unwrap();
+    let branch = br#"{"branch_id":"main","computed_until":30,"fork_minute":0,"checkpoint_hash":"h","schema_version":1,"status":"completed"}"#.to_vec();
+    plan.check_branch(&RunFiles { run: None, branches: vec![("main".to_owned(), branch)] }).unwrap();
+    plan.evidence(SCENARIO.as_bytes()).unwrap();
+    assert!(plan.check_frame(frame.as_bytes()).unwrap().is_empty());
+    let evidence = r#"{"models":{"behavior":{"id":"m-1","status":"assumption"}},"interpretation":"仮定です。","state_hash":"x"}"#;
+    plan.ask(frame.as_bytes(), &KpiTable::new(), None, Some(evidence.as_bytes()), SCENARIO.as_bytes(), &[], &"a".repeat(24)).unwrap()
+}
+
+/// A question that names an evidence alias keeps it, and where the reply cites nothing the system
+/// quotes the field of that alias, not of the first evidence that has it (#652).
+#[test]
+fn a_question_naming_an_alias_quotes_that_alias_s_field_where_the_reply_cites_nothing() {
+    let mut wrong = Vec::new();
+    for question in ["S5 の minute は?", "S5: minute", "S5のminuteは?"] {
+        let asking = asking_events(question);
+        let task: Value = serde_json::from_slice(&asking.task_json().unwrap()).unwrap();
+        let input: Value = serde_json::from_str(task["input_text"].as_str().unwrap()).unwrap();
+        let evidence = input["evidence"].as_array().unwrap();
+        let kinds: Vec<(&str, &str)> = evidence.iter().map(|item| (item["alias"].as_str().unwrap(), item["kind"].as_str().unwrap())).collect();
+        let s5 = evidence.iter().find(|item| item["alias"] == "S5").expect("an S5 in the packet");
+        let s5_minute = s5["data"]["minute"].clone();
+        eprintln!("question={question:?} stored={:?} packet={kinds:?} S5.minute={s5_minute}", input["question"]);
+        // Without a reply (a failed call), and with a reply that cites nothing.
+        for reply_bytes in [None, Some(reply(&json!({"claims": [], "explanations": []}), true))] {
+            let (answer, _) = answered(&asking, reply_bytes.as_deref());
+            eprintln!("  answer={}", answer["answer"]);
+            let facts = answer["facts"].as_array().unwrap();
+            if !facts.iter().all(|fact| fact["evidence"][0]["alias"] == "S5" && fact["evidence"][0]["value"] == s5_minute) {
+                wrong.push(format!("{question:?} names S5 (minute {s5_minute}), but the answer quotes {}", answer["answer"]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A question that names a field by its name keeps the field: the redaction of entity names must
+/// not take `staff_load_ratio` or `event_type` for a staff member's or an event's id, or the LLM is
+/// asked "[selected entity] の値は?" and the exact field's quote cannot find the field (#653). A
+/// staff member's id is still hidden.
+#[test]
+fn a_question_naming_a_kpi_field_keeps_the_field() {
+    let frame = r#"{"branch_id":"main","kpis":{"minute_index":30,"stress_mean":0.25},"people":[],"events":[]}"#;
+    let mut failures = Vec::new();
+    for (question, stored) in [
+        ("staff_load_ratio の値は?", "staff_load_ratio の値は?"),
+        ("staff_busy_count の値は?", "staff_busy_count の値は?"),
+        ("staff_assigned_task_count の値は?", "staff_assigned_task_count の値は?"),
+        ("event_type の値は?", "event_type の値は?"),
+        ("staff:7 と staff_load_ratio", "[selected entity] と staff_load_ratio"),
+    ] {
+        let body = json!({"question": question}).to_string();
+        let mut plan = QuestionPlan::new(Some(body.as_bytes()), "p", "r", "main").unwrap();
+        let branch = br#"{"branch_id":"main","computed_until":30,"fork_minute":0,"checkpoint_hash":"h","schema_version":1,"status":"completed"}"#.to_vec();
+        plan.check_branch(&RunFiles { run: None, branches: vec![("main".to_owned(), branch)] }).unwrap();
+        plan.evidence(SCENARIO.as_bytes()).unwrap();
+        assert!(plan.check_frame(frame.as_bytes()).unwrap().is_empty());
+        let asking = plan.ask(frame.as_bytes(), &KpiTable::new(), None, None, SCENARIO.as_bytes(), &[], &"a".repeat(24)).unwrap();
+        let task: Value = serde_json::from_slice(&asking.task_json().unwrap()).unwrap();
+        let input: Value = serde_json::from_str(task["input_text"].as_str().unwrap()).unwrap();
+        if input["question"] != stored {
+            failures.push(format!("{question:?} is asked as {}", input["question"]));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The exact field's quote works for the field's name as it does for its label (#653).
+#[test]
+fn a_question_naming_staff_load_ratio_quotes_it_as_its_label_does() {
+    let frame = r#"{"branch_id":"main","kpis":{"minute_index":30,"stress_mean":0.25,"staff_load_ratio":0.5},"people":[{"id":"agent-7","activity":"rest","stress":0.5,"trust":0.75,"needs":{"hunger":0.25},"mobility":"independent"}],"events":[]}"#;
+    let ask = |question: &str| {
+        let body = json!({"question": question, "agent_id": "agent-7"}).to_string();
+        let mut plan = QuestionPlan::new(Some(body.as_bytes()), "p", "r", "main").unwrap();
+        let branch = br#"{"branch_id":"main","computed_until":30,"fork_minute":0,"checkpoint_hash":"h","schema_version":1,"status":"completed"}"#.to_vec();
+        plan.check_branch(&RunFiles { run: None, branches: vec![("main".to_owned(), branch)] }).unwrap();
+        plan.evidence(SCENARIO.as_bytes()).unwrap();
+        assert!(plan.check_frame(frame.as_bytes()).unwrap().is_empty());
+        plan.ask(frame.as_bytes(), &KpiTable::new(), None, None, SCENARIO.as_bytes(), &[], &"a".repeat(24)).unwrap()
+    };
+    let nothing = reply(&json!({"claims": [], "explanations": []}), true);
+    // The label is quoted.
+    let (answer, _) = answered(&ask("スタッフ負荷率は?"), Some(&nothing));
+    assert_eq!(answer["answer"], "記録値 · Boundary KPI · 30 · スタッフ負荷率 = 0.5");
+    // The field's name: the question sent and kept names it, and it is quoted the same.
+    let asking = ask("staff_load_ratio の値は?");
+    let task: Value = serde_json::from_slice(&asking.task_json().unwrap()).unwrap();
+    let input: Value = serde_json::from_str(task["input_text"].as_str().unwrap()).unwrap();
+    let (answer, turn) = answered(&asking, Some(&nothing));
+    assert_eq!(
+        (input["question"].as_str().unwrap(), turn["question"].as_str().unwrap(), answer["answer"].as_str().unwrap()),
+        ("staff_load_ratio の値は?", "staff_load_ratio の値は?", "記録値 · Boundary KPI · 30 · スタッフ負荷率 = 0.5"),
+    );
+}

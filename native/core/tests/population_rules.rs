@@ -13,7 +13,8 @@
 //! `PopulationPresenceCommand` made of its commands. The other edits are made here. Each rule is
 //! called with a host that does to the world what the native host does (`load::following_host`); a
 //! presence action on a candidate that is not the world is done here on two loaded worlds
-//! (`action`).
+//! (`action`). The requests about claims that someone who leaves takes with them are checked on the
+//! rumor world (`rumor` of `tests/data/rumor_texts.json`, `Rumors`).
 
 use crate::support;
 
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use sheltersim_core::checkpoint::sha256_hex;
+use sheltersim_core::engine::{self, StepError, Stepping};
 use sheltersim_core::entities::{Activity, AgentRow, Table, TaskRow};
 use sheltersim_core::error::Error;
 use sheltersim_core::events::EventRow;
@@ -30,6 +32,7 @@ use sheltersim_core::row::ValueRow;
 use sheltersim_core::rules::kit;
 use sheltersim_core::rules::population::{self, Alternates, DepartureGiven, Given, Language, Overrides, OTHER_PROGRAM};
 use sheltersim_core::rules::population_lifecycle::{self as lifecycle, Acted, Command, Logged};
+use sheltersim_core::validate;
 use sheltersim_core::value::V;
 use sheltersim_core::world::{Fit, World, WorldCell};
 
@@ -47,6 +50,7 @@ const MOVEMENT: &str = "movement_v1";
 const SPACES: &str = "temporary_spaces_v1";
 const AGENT_DYNAMICS: &str = "agent_dynamics_v1";
 const EFFECT_PROGRAM: &str = "effect_program_v1";
+const INFORMATION: &str = "information_spread_v1";
 
 /// The recorded digests, per test and in call order.
 const RECORDED: &[(&str, &[&str])] = &[
@@ -1345,4 +1349,177 @@ fn a_broken_presence_ledger_stops_the_kernels_before_a_write() {
     let before = case.bytes();
     unsupported(population::admit_arrivals(&case.loaded.cell, &mut case.host, 0));
     assert!(case.bytes() == before, "the world changed");
+}
+
+// ---- Who leaves, and the requests about claims ---------------------------------------------------
+
+/// The rumor world (`rumor` of `rumor_texts.json`, at its minute 40) with two more requests to
+/// staff in its information state. A001, who is free, started `claim-false`: the requests of A003,
+/// A004 and A005 name it beside `claim-unknown`, and A002's names `claim-true`. The two added here
+/// are a request of A001's own and one of A008 that names `claim-false` alone.
+struct Rumors {
+    entry: Value,
+    loaded: Rc<Loaded>,
+    host: TestHost,
+    stepping: Stepping,
+}
+
+/// The requests of `Rumors` as it starts, each as `Rumors::requests` writes it.
+const ASKED: [&str; 6] = [
+    "A002: claim-true",
+    "A003: claim-false claim-unknown",
+    "A004: claim-false claim-unknown",
+    "A005: claim-false claim-unknown",
+    "A001: claim-true",
+    "A008: claim-false",
+];
+
+/// The requests of `Rumors` once A001 has left: A001's own is gone, A008's named `claim-false`
+/// alone and is gone, and the others name what is still told.
+const ASKED_WITHOUT_A001: [&str; 4] = ["A002: claim-true", "A003: claim-unknown", "A004: claim-unknown", "A005: claim-unknown"];
+
+fn texts_of(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+impl Rumors {
+    fn new() -> Self {
+        let mut entry = cases::entry("rumor_texts", "rumor");
+        let info = &mut entry["world"]["model_state"][INFORMATION];
+        let requests = info["support_requests"].as_array_mut().unwrap();
+        requests.push(json!({"request_id": "support-own", "agent_id": "A001", "minute": 30, "message_ids": ["claim-true"]}));
+        requests.push(json!({"request_id": "support-one-claim", "agent_id": "A008", "minute": 31, "message_ids": ["claim-false"]}));
+        info["counters"]["support_requests"] = json!(ASKED.len());
+        let loaded = Rc::new(load::loaded(&entry));
+        let host = load::following_host(&entry, &loaded);
+        // The stepping of a Run (`PlainRun`): each tick ends with the whole check.
+        let rumors = Self { entry, loaded, host, stepping: Stepping::whole() };
+        assert_eq!(rumors.requests(), (ASKED.len() as i64, texts_of(&ASKED)));
+        assert_eq!(rumors.validate(), Ok(()));
+        rumors
+    }
+
+    fn information(&self) -> Value {
+        let doc: Value = serde_json::from_str(&texts::canonical_of(&self.loaded.cell, &self.entry)).unwrap();
+        doc["model_state"][INFORMATION].clone()
+    }
+
+    /// The information state's count of requests, and its records: who asked, and the claims the
+    /// request names.
+    fn requests(&self) -> (i64, Vec<String>) {
+        let info = self.information();
+        let record = |request: &Value| {
+            let claims: Vec<&str> = request["message_ids"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
+            format!("{}: {}", request["agent_id"].as_str().unwrap(), claims.join(" "))
+        };
+        (info["counters"]["support_requests"].as_i64().unwrap(), info["support_requests"].as_array().unwrap().iter().map(record).collect())
+    }
+
+    /// The claims told now (`messages`), sorted.
+    fn claims(&self) -> Vec<String> {
+        let mut claims: Vec<String> = self.information()["messages"].as_object().unwrap().keys().cloned().collect();
+        claims.sort();
+        claims
+    }
+
+    fn people(&self) -> Vec<String> {
+        self.loaded.cell.with(|world| world.rows().unwrap().agents.iter().map(|(id, _)| id.to_string()).collect()).unwrap()
+    }
+
+    /// The whole validation of the world, as the host of a Run does it right after a rule's writes
+    /// (`PlainHost::validate_world`).
+    fn validate(&self) -> Result<(), Error> {
+        self.loaded.cell.with(|world| validate::world(world, &validate::Options::default())).unwrap()
+    }
+
+    /// One tick of the Run, with its whole check: the minute it ran at, or where and why it stopped
+    /// (None at the end of the Run).
+    fn tick(&mut self) -> Result<i64, Option<String>> {
+        match engine::step(&self.loaded, &mut self.host, &mut self.stepping) {
+            Ok(minute) => Ok(minute),
+            Err(StepError::Complete) => Err(None),
+            Err(StepError::Tick { minute, label, error }) => Err(Some(format!("minute {minute}: the tick ({label:?}): {error:?}"))),
+            Err(StepError::Check { minute, error }) => Err(Some(format!("minute {minute}: the end-of-tick check: {error:?}"))),
+        }
+    }
+
+    /// The Run's ticks to its end: where and why it stopped, or None for a Run that went on.
+    fn stops(&mut self) -> Option<String> {
+        loop {
+            if let Err(stopped) = self.tick() {
+                return stopped;
+            }
+        }
+    }
+
+    /// `count` departures from `zone`, initial people too, at the world's minute (`queue_departures`,
+    /// which a `depart_evacuees` primitive calls): who left.
+    fn depart(&mut self, zone: &str, count: i64) -> Vec<String> {
+        let before = self.people();
+        let minute = self.loaded.cell.with(|world| world.minute_index().unwrap()).unwrap();
+        let row = texts::row(&event("departure-event", minute, json!({})));
+        let given = DepartureGiven { zone: Ok(Some(text(zone))), count: Ok(Some(count)), include_initial: Some(Some(true)) };
+        assert_eq!(population::queue_departures(&self.loaded.cell, &mut self.host, &row, given).unwrap(), count as usize);
+        let after = self.people();
+        before.into_iter().filter(|id| !after.contains(id)).collect()
+    }
+
+    /// A presence command of the inputs (`population_rules.json`; each is about A001) at the world's
+    /// minute.
+    fn command(&mut self, name: &str) {
+        let minute = self.loaded.cell.with(|world| world.minute_index().unwrap()).unwrap();
+        let command = dumped(name);
+        let row = texts::row(&command_event(&command, minute));
+        lifecycle::presence_command_typed(&self.loaded.cell, &mut self.host, &row, &command).unwrap();
+    }
+}
+
+/// A departure takes the person out of the requests of the information state (#668, #669,
+/// #670): their own requests leave, the claims they started leave the requests of who stays, a
+/// request left naming no claim leaves too, and the count is the count of the records. The world
+/// passes the whole validation, and the Run goes on to its end.
+#[test]
+fn a_departure_takes_who_left_and_their_claims_out_of_the_requests() {
+    let mut rumors = Rumors::new();
+    assert_eq!(rumors.depart("food", 1), ["A001"]);
+    assert_eq!(rumors.claims(), ["claim-true", "claim-unknown"]);
+    assert_eq!(rumors.requests(), (4, texts_of(&ASKED_WITHOUT_A001)));
+    assert_eq!(rumors.validate(), Ok(()));
+    assert_eq!(rumors.stops(), None);
+}
+
+/// A departure of someone who asked nothing and started no claim leaves the requests as they were.
+#[test]
+fn a_departure_of_someone_who_asked_nothing_leaves_the_requests_as_they_were() {
+    let mut rumors = Rumors::new();
+    assert_eq!(rumors.depart("staff", 1), ["A007"]);
+    assert_eq!(rumors.claims(), ["claim-false", "claim-true", "claim-unknown"]);
+    assert_eq!(rumors.requests(), (ASKED.len() as i64, texts_of(&ASKED)));
+    assert_eq!(rumors.validate(), Ok(()));
+    assert_eq!(rumors.stops(), None);
+}
+
+/// A person who leaves for a while or for good (`temporary_exit`, `transfer`) is taken out of the
+/// requests as a departure takes them (#668): the claims they started are kept in the
+/// lifecycle's archive, not told, so no request of who stays names them. When the person is back
+/// the claim is told again, and the requests stay as the exit left them.
+#[test]
+fn an_exit_or_a_transfer_takes_who_left_and_their_claims_out_of_the_requests() {
+    for name in ["exit", "transfer"] {
+        let mut rumors = Rumors::new();
+        rumors.command(name);
+        assert!(!rumors.people().contains(&"A001".to_owned()), "{name}");
+        assert_eq!(rumors.claims(), ["claim-true", "claim-unknown"], "{name}");
+        assert_eq!(rumors.requests(), (4, texts_of(&ASKED_WITHOUT_A001)), "{name}");
+        assert_eq!(rumors.validate(), Ok(()), "{name}");
+        if name == "exit" {
+            assert_eq!(rumors.tick(), Ok(40));
+            rumors.command("return");
+            assert!(rumors.people().contains(&"A001".to_owned()));
+            assert_eq!(rumors.claims(), ["claim-false", "claim-true", "claim-unknown"]);
+            assert_eq!(rumors.requests(), (4, texts_of(&ASKED_WITHOUT_A001)));
+            assert_eq!(rumors.validate(), Ok(()));
+        }
+        assert_eq!(rumors.stops(), None, "{name}");
+    }
 }

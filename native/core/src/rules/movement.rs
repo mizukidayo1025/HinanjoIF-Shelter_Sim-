@@ -413,6 +413,7 @@ fn plan_staff(scene: &Scene<'_>, op: StaffOp, zone_id: &Arc<str>, boundary: i64)
     let elapsed = travel.travel_minutes.min(boundary.saturating_sub(travel.started_minute)).max(0);
     let (mut cumulative, mut edge_id, mut progress) = (0_i64, None::<Arc<str>>, 0.0);
     let mut current_zone = zone_id.clone();
+    let mut walked = false;
     let last = travel.route_edge_ids.len().wrapping_sub(1);
     for (index, route_edge) in travel.route_edge_ids.iter().enumerate() {
         let route_edge = text(route_edge)?;
@@ -429,9 +430,15 @@ fn plan_staff(scene: &Scene<'_>, op: StaffOp, zone_id: &Arc<str>, boundary: i64)
         if index == last {
             edge_id = Some(route_edge);
             progress = 1.0;
+            walked = true;
         }
     }
     let point = match &edge_id {
+        // The whole route walked: the record is in the zone the last edge ends in, at that end of
+        // the edge. `route_point` reads an edge from the zone it is given, so from that zone the
+        // end is where the edge starts; its `progress` 1.0 from there is the end the staff member
+        // left (#640).
+        Some(edge) if walked => scene.route_point(edge, 0.0, &current_zone)?,
         Some(edge) => scene.route_point(edge, progress, &current_zone)?,
         None => scene.geo.center(&current_zone)?,
     };

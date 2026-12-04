@@ -167,12 +167,17 @@ pub(super) fn split<'t>(regex: &Regex, text: &'t str) -> Result<Vec<&'t str>> {
 
 /// `re.sub(pattern, " ", text)` of a pattern that never matches empty text.
 pub(super) fn blank(regex: &Regex, text: &str, with: &str) -> Result<String> {
+    blank_unless(regex, text, with, |_| false)
+}
+
+/// As `blank`, but a match `kept` takes stays as it is.
+pub(super) fn blank_unless(regex: &Regex, text: &str, with: &str, kept: impl Fn(&str) -> bool) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for found in regex.find_iter(text) {
         let found = run(found)?;
         out.push_str(&text[last..found.start()]);
-        out.push_str(with);
+        out.push_str(if kept(found.as_str()) { found.as_str() } else { with });
         last = found.end();
     }
     out.push_str(&text[last..]);

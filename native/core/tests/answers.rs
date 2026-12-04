@@ -131,3 +131,82 @@ fn a_report_asks_for_the_analysis_only_where_its_request_does() {
         assert!(status == 409 && error.starts_with("pdf_invalid_analysis: "), "{value}: {error}");
     }
 }
+
+/// A typed program (#584) with an effect the checks refuse on every world (parameters past the
+/// catalog's range, missing, a float or of another operator, people's contexts, an operator the
+/// catalog does not list) is refused as the docs say any program the contract refuses is
+/// (docs/api-reference.md): 400 `invalid_effect_program`, with which effect and why, as a
+/// malformed one (an empty effect id) is. It is not the checks' `Unsupported` (the server's 500,
+/// #644).
+#[test]
+fn a_typed_program_the_checks_refuse_on_every_world_is_a_400_invalid_effect_program() {
+    use serde_json::{json, Value};
+    use sheltersim_core::answers::interventions::PreviewPlan;
+    use sheltersim_core::plain::PlainRun;
+
+    let data = |name: &str| std::fs::read(format!("{}/tests/data/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut run = PlainRun::of_worlds_json(&data("programs"), "operations").unwrap();
+    while run.minute().unwrap() < 10 {
+        run.step().unwrap();
+    }
+    let branch = br#"{"schema_version":1,"run_id":"r","branch_id":"main","fork_minute":0,"computed_until":20,"checkpoint_hash":"h","status":"completed"}"#;
+    let files = RunFiles { run: Some(br#"{"schema_version":1,"run_id":"r"}"#.to_vec()), branches: vec![("main".to_owned(), branch.to_vec())] };
+    let program = |effect_id: &str, op: &str, parameters: Value| {
+        json!({
+            "schema_version": 1,
+            "program_id": "manual-x",
+            "narrative": "トイレを増やす",
+            "source_text": "トイレを増やす",
+            "simulation_start_minute": 10,
+            "effects": [{
+                "effect_id": effect_id,
+                "op": op,
+                "target_selector": {"kind": "zone", "target_id": "sleeping"},
+                "start_minute": 10,
+                "end_minute": null,
+                "parameters": parameters,
+                "units": "toilet_stall",
+                "source_id": "screen-builder-v1",
+                "policy_dependencies": [],
+                "reversible": true,
+            }],
+            "support_mode": "native",
+            "compiler_provenance": {"compiler_kind": "manual", "compiler_version": "screen-builder-v1"},
+        })
+    };
+    let mut preview = |program: Value| {
+        let body = serde_json::to_vec(&json!({"minute": 10, "program": program})).unwrap();
+        PreviewPlan::new(Some(&body), "p", "r", &files, "main").unwrap().answer(&mut run, "0123456789abcdef0123456789abcdef")
+    };
+    // Within the catalog's range (1..=20): previewed.
+    assert!(preview(program("effect-1", "add_toilet", json!({"count": 20}))).is_ok());
+    // An operator the registry does not hold is an issue of the checks, as it was: previewed.
+    assert!(preview(program("effect-1", "open_a_window", json!({"count": 2}))).is_ok());
+    // A malformed program: 400 invalid_effect_program.
+    match preview(program("", "add_toilet", json!({"count": 2}))) {
+        Err(Failure::Refused(refusal)) => assert_eq!((refusal.status, refusal.code.as_deref()), (400, Some("invalid_effect_program"))),
+        other => panic!("empty effect_id: {other:?}"),
+    }
+    for (op, parameters, reason) in [
+        ("add_toilet", json!({"count": 30}), "parameters are not add_toilet's: count is not an integer from 1 to 20"),
+        ("add_toilet", json!({}), "parameters are not add_toilet's: count is missing"),
+        ("add_toilet", json!({"count": 2.0}), "parameters are not add_toilet's: count is not an integer from 1 to 20"),
+        ("add_toilet", json!({"count": 2, "units": 1}), "parameters are not add_toilet's: 'units' is not one of them"),
+        ("water_outage", json!({"outage": false}), "parameters are not water_outage's: outage is not true"),
+        (
+            "add_evacuees",
+            json!({"count": 2, "person_context_overrides": [{}]}),
+            "gives people's contexts (person_context_overrides), which the core does not check",
+        ),
+        ("set_temperature", json!({"count": 2}), "uses the operator 'set_temperature', which the core does not schedule"),
+    ] {
+        match preview(program("effect-1", op, parameters.clone())) {
+            Err(Failure::Refused(refusal)) => assert_eq!(
+                (refusal.status, refusal.code.as_deref(), refusal.error.as_str()),
+                (400, Some("invalid_effect_program"), format!("invalid EffectProgram: effect 'effect-1' {reason}").as_str()),
+                "{op} {parameters}"
+            ),
+            other => panic!("{op} {parameters}: {other:?}"),
+        }
+    }
+}

@@ -5,7 +5,8 @@
 //! intervention stage, the same payload, instructions and output schema as the offline answer's
 //! hashes name); the caller hands each task to its link and gives the reply to `read`. An answer
 //! that fits the schema is checked (`Compiling::accept`: the status's rules, the
-//! effects against the summary, the program read by the core's EffectProgram contract); one that
+//! effects against the summary, the program read by the core's EffectProgram contract, each
+//! effect's parameters by its operator's model); one that
 //! fails those checks is asked to be repaired once (`intervention_repair`, the errors given back).
 //! The result is the `CompilerResult` dump: the LLM's plan, or what the rules make of the text
 //! where no plan was accepted (with why), or, under a stop policy, that the compiler is
@@ -466,7 +467,8 @@ impl Compiling {
     }
 
     /// The plan of an accepted answer, as the `DraftPlan` dump, its parameters as the core's
-    /// EffectProgram contract reads and dumps them (the contract refuses what it cannot read).
+    /// EffectProgram contract reads and dumps them (the contract refuses what it cannot read, and
+    /// parameters that are not their operator's).
     fn plan(&self, document: &Value) -> Result<V> {
         let request = &self.request;
         let answer = V::from_json(document).ok_or_else(|| Error::Value("an answer the core cannot hold".to_owned()))?;
@@ -548,9 +550,15 @@ impl Compiling {
                 ]),
             ),
         ]);
-        // The contract reads the program (each effect's parameters by its operator's model) and
-        // dumps it with the defaults: the plan holds that dump.
-        let dump = EffectProgram::of_json(&program.to_json()?)?.dump();
+        // The contract reads the program and dumps it with the defaults: the plan holds that dump.
+        // Each effect's parameters are those its operator's model reads (`Effect::refusal`): the
+        // answer's schema holds every operator's parameters at once, none required, and the checks
+        // of a compiled plan would refuse the others as `Unsupported` (#643).
+        let program = EffectProgram::of_json(&program.to_json()?)?;
+        if let Some((index, reason)) = program.effects.iter().enumerate().find_map(|(index, effect)| Some((index, effect.refusal()?))) {
+            return Err(Error::Value(format!("effect {index} {reason}")));
+        }
+        let dump = program.dump();
         let V::Map(mut plan) = dump else {
             return Err(Error::Value("a program's dump that is not an object".to_owned()));
         };

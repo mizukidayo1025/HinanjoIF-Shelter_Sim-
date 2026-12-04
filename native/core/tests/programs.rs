@@ -56,6 +56,10 @@ fn the_core_reads_dumps_and_checks_each_program_as_recorded() {
         let before = run.digests().unwrap();
         let issues = run.validate_effect_program(&program);
         assert_eq!(run.digests().unwrap(), before, "{name}: the check changed the world");
+        // What the checks refuse of a program on every world, `Effect::refusal` says before them
+        // (#644): a preview answers with the reason.
+        let refusal = program.effects.iter().find_map(|effect| effect.refusal());
+        assert_eq!(refusal.is_some(), matches!(issues, Err(Error::Unsupported(_))), "{name}: {refusal:?} {issues:?}");
         if case["unsupported"].as_bool() == Some(true) {
             assert!(matches!(issues, Err(Error::Unsupported(_))), "{name}: {issues:?}");
             unsupported += 1;
@@ -180,7 +184,13 @@ fn the_catalog_lists_what_the_core_schedules_with_the_ranges_it_checks() {
             .filter(|parameter| parameter["required"] == true)
             .map(|parameter| (parameter["name"].as_str().unwrap().to_owned(), parameter["minimum"].clone()))
             .collect();
-        let mut checked = |parameters: Value| run.validate_effect_program(&built(entry, &target, parameters, 10));
+        // `Effect::refusal` refuses the parameters the checks refuse (#644).
+        let mut checked = |parameters: Value| {
+            let program = built(entry, &target, parameters, 10);
+            let issues = run.validate_effect_program(&program);
+            assert_eq!(program.effects[0].refusal().is_some(), matches!(issues, Err(Error::Unsupported(_))), "{op}: {issues:?}");
+            issues
+        };
         assert!(checked(Value::Object(least.clone())).is_ok(), "{op}: the least values");
         for parameter in entry["parameters"].as_array().unwrap() {
             let name = parameter["name"].as_str().unwrap();

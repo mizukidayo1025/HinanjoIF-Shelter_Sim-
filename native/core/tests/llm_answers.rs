@@ -348,6 +348,77 @@ fn without_an_accepted_plan_the_rules_answer_or_a_stop_policy_refuses() {
     assert_eq!(stopping.read(None).unwrap(), Step::Unavailable("AI（Opus）から検証済みの案を受け取れませんでした。".to_owned()));
 }
 
+/// A compiled plan's parameters are the ones its operator's model reads (#643). The answer's schema
+/// holds every operator's parameters at once, none required, so an answer fits it with parameters
+/// its operator refuses (add_toilet's count above its 20, add_staff without its count). Such an
+/// answer is given back to be repaired once, with the effect and the parameter. Repaired, the
+/// plan is one the program's checks read; refused again, the rules answer, or a stop policy
+/// refuses. It is never compiled into a plan the checks refuse as `Unsupported` (the preview's
+/// 500).
+#[test]
+fn a_plan_with_parameters_its_operator_refuses_is_repaired_or_left_to_the_rules() {
+    use sheltersim_core::interpret::{Compiling, Step};
+    use sheltersim_core::plain::PlainRun;
+    use sheltersim_core::program::EffectProgram;
+    let data = |name: &str| std::fs::read(format!("{}/tests/data/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let programs: Value = serde_json::from_slice(&data("programs")).unwrap();
+    let world = data(programs["files"]["generated"].as_str().unwrap());
+    for (op, parameters, repaired, error) in [
+        ("add_toilet", json!({"count": 30}), json!({"count": 20}), "effect 0 parameters are not add_toilet's: count is not an integer from 1 to 20"),
+        ("add_staff", json!({}), json!({"count": 2}), "effect 0 parameters are not add_staff's: count is missing"),
+        ("add_staff", json!({"count": 2, "units": 1}), json!({"count": 2}), "effect 0 parameters are not add_staff's: 'units' is not one of them"),
+    ] {
+        let mut compiling = Compiling::new(&compiler_request(), false).unwrap().unwrap();
+        let task: Value = serde_json::from_slice(&compiling.task_json().unwrap()).unwrap();
+        let payload: Value = serde_json::from_str(task["input_text"].as_str().unwrap()).unwrap();
+        let zone = payload["target_ids_by_kind"]["zone"][0].as_str().unwrap().to_owned();
+        let answer = |parameters: &Value| toilets(&zone, json!({"op": op, "parameters": parameters}));
+        // The answer fits the schema the LLM is given: the schema does not refuse it.
+        assert!(check_answer(&answer(&parameters), &schema(task["output_schema"].clone())).is_some(), "{op} {parameters}");
+        let refused = compiler_reply(&answer(&parameters), false);
+        let Step::Ask(repair) = compiling.read(Some(&refused)).unwrap() else { panic!("{op} {parameters}: no repair") };
+        let repair: Value = serde_json::from_slice(&repair).unwrap();
+        let repair_payload: Value = serde_json::from_str(repair["input_text"].as_str().unwrap()).unwrap();
+        assert_eq!(repair_payload["repair_request"]["validation_errors"], json!([error]), "{op} {parameters}");
+
+        // Repaired: compiled, and the program of the draft is one the checks read on a world.
+        let Step::Done(result) = compiling.read(Some(&compiler_reply(&answer(&repaired), false))).unwrap() else { panic!("{op}: not done") };
+        let result: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!((&result["status"], &result["fallback_used"], &result["usage"]["api_request_count"]), (&json!("compiled"), &json!(false), &json!(2)));
+        let mut program = result["draft_plan"].clone();
+        assert_eq!(program["effects"][0]["parameters"], repaired, "{op}");
+        for key in ["branch_id", "fork_at_minute", "ambiguities", "requires_confirmation"] {
+            program.as_object_mut().unwrap().remove(key);
+        }
+        let program = EffectProgram::of_json(&serde_json::to_vec(&program).unwrap()).unwrap();
+        let mut run = PlainRun::of_worlds_json(&world, "generated").unwrap();
+        while run.minute().unwrap() < 10 {
+            run.step().unwrap();
+        }
+        let checked = run.validate_effect_program(&program);
+        assert!(checked.is_ok(), "{op} {repaired}: {checked:?}");
+
+        // Refused again: the rules answer with why, and the LLM's plan is not the draft.
+        let mut again = Compiling::new(&compiler_request(), false).unwrap().unwrap();
+        assert!(matches!(again.read(Some(&refused)).unwrap(), Step::Ask(_)), "{op} {parameters}");
+        let Step::Done(result) = again.read(Some(&refused)).unwrap() else { panic!("{op} {parameters}: not done") };
+        let result: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!((&result["fallback_used"], &result["usage"]["api_request_count"]), (&json!(true), &json!(2)), "{op} {parameters}");
+        assert_ne!(result["draft_plan"]["compiler_provenance"]["compiler_kind"], "llm", "{op} {parameters}");
+        let why = format!("Opusの案をschema/domain検証できませんでした: {error}");
+        assert!(
+            result["limitations"].as_array().unwrap().iter().any(|item| item.as_str().unwrap().contains(&why)),
+            "{op} {parameters}: {}",
+            result["limitations"]
+        );
+
+        // Under a stop policy the compiler is unavailable, with the same reason.
+        let mut stopping = Compiling::new(&compiler_request(), true).unwrap().unwrap();
+        assert!(matches!(stopping.read(Some(&refused)).unwrap(), Step::Ask(_)), "{op} {parameters}");
+        assert_eq!(stopping.read(Some(&refused)).unwrap(), Step::Unavailable(why));
+    }
+}
+
 /// The catalog's entry of a task, the task checked against it as the relay checks it
 /// (deploy/workers/relay_tasks.mjs): the same name, stage, versions and sizes, an input within the
 /// limit, and the catalog's schema where it has one.

@@ -416,3 +416,36 @@ fn random_sequences_with_refusals_are_the_recorded_ones() {
     }
     assert_eq!((&sha256_hex(outcomes.as_bytes())[..16], ran, refused), ("8408b20f6024ef1b", 720, 755));
 }
+
+/// A payload value that is a float, a list, a map or an int past 64 bits is named in the refusal's
+/// text by Python's `repr` (`repr_of`), not by Rust's `Debug` of `V` (#642).
+#[test]
+fn a_refusal_names_any_payload_value_by_python_s_repr() {
+    let (_, cell) = ledger();
+    let source = text(SOURCE);
+    let mut map = IndexMap::new();
+    map.insert(Arc::from("id"), text("water_ml"));
+    let cases = [
+        ("a float resource", payload(&[("resource_id", V::Float(1.5)), ("quantity", V::Int(1))]), "unknown resource ID 1.5"),
+        ("a list resource", payload(&[("resource_id", V::List(vec![text("water_ml")])), ("quantity", V::Int(1))]), "unknown resource ID ['water_ml']"),
+        ("a map resource", payload(&[("resource_id", V::Map(map)), ("quantity", V::Int(1))]), "unknown resource ID {'id': 'water_ml'}"),
+        (
+            "a resource past 64 bits",
+            payload(&[("resource_id", big("100000000000000000000")), ("quantity", V::Int(1))]),
+            "unknown resource ID 100000000000000000000",
+        ),
+        (
+            "a float warehouse",
+            exactly(&[("warehouse_id", V::Float(1.5)), ("resource_id", text("water_ml")), ("quantity", V::Int(1))]),
+            "unknown resource warehouse ID 1.5",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, payload, wanted) in cases {
+        let got = ledger_text(operate(&cell, OperationArg::Text("delivery"), &payload, &source, "op-7"));
+        if got != wanted {
+            wrong.push(format!("{name}: got {got:?}, wanted {wanted:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

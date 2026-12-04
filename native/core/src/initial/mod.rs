@@ -345,7 +345,10 @@ fn build_world(scenario: &Scenario) -> Result<World> {
         }
     }
     put_row(&mut world, world::RESOURCES, resources)?;
-    let event_counter = scenario.events.iter().map(|event| event.sequence).max().unwrap_or(-1) + 1;
+    // One past the last planned sequence. The sequences are i64, so i64::MAX has no next one (#658).
+    let Some(event_counter) = scenario.events.iter().map(|event| event.sequence).max().unwrap_or(-1).checked_add(1) else {
+        return Err(Error::Value("a planned event's sequence leaves no next event sequence".to_owned()));
+    };
     let counters = vmap([("agent", V::Int(scenario.agents.len() as i64)), ("event", V::Int(event_counter))]);
     put_row(&mut world, world::ID_COUNTERS, ValueRow(counters))?;
     put_row(&mut world, world::METRIC_STATE, IdMap::<f64>::default())?;

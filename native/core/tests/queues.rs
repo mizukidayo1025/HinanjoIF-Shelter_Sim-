@@ -651,6 +651,45 @@ fn someone_who_gives_up_in_a_placed_world_walks_back_to_the_zone_s_middle() {
     assert_eq!(xy(&journey.route_points), [(10.0, 3.0), (10.0, 10.0)]);
 }
 
+/// The walk back of someone who leaves the queue of a facility out of service, in a placed world
+/// under the strict policy, names the out-of-service model in its provenance, as its abandon does:
+/// not the need-weighted queue, which the Scenario did not choose (#641).
+#[test]
+fn the_walk_back_from_the_queue_of_a_facility_out_of_service_names_that_model() {
+    let world = world([0.9, 0.9, 0.9], 10);
+    world.row_mut::<MovementRow>(MOVEMENT).unwrap().positions.insert(text("a1"), position(10.0, 3.0));
+    world.rows_mut().unwrap().facilities.get_mut(TOILET).unwrap().working_units = 0;
+    let call = prepare(QueuePolicy::Strict, 10, Held::Held);
+    let geo = geo();
+    let model = Ok(MovementModel::default());
+    let leave = LeaveInputs { has_geometry: true, model: &model, geo: Some(&geo), metric_state_held: true };
+    assert_eq!(queues::prepare(&world, TOILET, &call, Some(&leave)), Ok(Prepared::Done));
+    let log = world.log().unwrap();
+    let records: Vec<serde_json::Value> = (0..log.len()).map(|index| serde_json::from_slice(log.written(index).unwrap()).unwrap()).collect();
+    drop(log);
+    let abandon = &records.iter().find(|record| record["event"]["payload"]["agent_id"] == "a1").unwrap()["event"];
+    assert_eq!(abandon["event_id"], "facility-queue-abandon-10");
+    assert_eq!(abandon["provenance"]["source_id"], "ASM-OUT-OF-SERVICE-FACILITY-V1");
+    assert_eq!(abandon["provenance"]["policy_version"], "out-of-service-facility-v1");
+    let queue = world.queue().unwrap();
+    let walk = queue
+        .ordered()
+        .iter()
+        .map(|(_, serial)| queue.slot(*serial).row.as_deref().unwrap().clone())
+        .find(|event| event.event_id.starts_with("queue-abandon-arrival-"))
+        .unwrap();
+    drop(queue);
+    assert_eq!(&*walk.event_id, "queue-abandon-arrival-11");
+    assert_eq!(walk.causation_id.as_deref(), Some("facility-queue-abandon-10"));
+    let V::Map(provenance) = &walk.provenance else { panic!("a provenance that is not a map") };
+    let field = |key: &str| match provenance.get(key) {
+        Some(V::Str(value)) => value.to_string(),
+        other => panic!("{key}: {other:?}"),
+    };
+    assert_eq!(field("movement"), "in_room_return_to_zone_anchor");
+    assert_eq!((field("source_id"), field("policy_version")), ("ASM-OUT-OF-SERVICE-FACILITY-V1".to_owned(), "out-of-service-facility-v1".to_owned()));
+}
+
 // ---- The walks to the queue and to service -------------------------------------------------------
 
 fn walk<'a>(geo: &'a Geo, model: &'a sheltersim_core::config::read::Read<MovementModel>, queues: Held) -> Walk<'a> {

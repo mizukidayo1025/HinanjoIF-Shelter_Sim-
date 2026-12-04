@@ -516,6 +516,22 @@ impl PlannedTrip {
     pub fn event(&self) -> &EventRow {
         &self.event
     }
+
+    /// The task the trip makes.
+    pub fn task_id(&self) -> &Arc<str> {
+        &self.task_id
+    }
+
+    /// The trip with its event naming `origin` as the zone the person set out from
+    /// (`origin_zone_id`), where that is not where the route starts: a relocation's walk planned
+    /// again on its way (`rules::replan`) names the zone the relocation left, which its completion
+    /// reads (`travel_completion`).
+    pub fn from_origin(mut self, origin: &Arc<str>) -> Self {
+        if let V::Map(payload) = &mut self.event.payload {
+            payload.insert(NAMES.origin_zone_id.clone(), V::Str(origin.clone()));
+        }
+        self
+    }
 }
 
 struct Names {

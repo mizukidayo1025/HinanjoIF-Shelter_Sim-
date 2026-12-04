@@ -17,7 +17,7 @@ g(\rho)=\min(g_{max},1+c_\rho\max(0,\rho-0.5)).
 
 ## 実装・連携
 
-`src/sheltersim/policies/space.py` はZone最短経路、`src/sheltersim/scenario_authoring/configs/movement.py` は `route_with_movement_time`、物理位置、進捗、version `spatial-route-and-room-waypoint-v2` を管理します。施設・スタッフ・Agent移動はイベント完了時に更新し、閉鎖edgeはroute graphから外れます。
+`src/sheltersim/policies/space.py` はZone最短経路、`src/sheltersim/scenario_authoring/configs/movement.py` は `route_with_movement_time`、物理位置、進捗、version `spatial-route-and-room-waypoint-v2` を管理します。施設・スタッフ・Agent移動はイベント完了時に更新し、閉鎖edgeはroute graphから外れます。歩いている途中のedgeが閉じるか通れなくなると、その分の更新で元の到着を取り消し、止まったZoneから経路を引き直します。移動（relocate）の歩きは、引き直した経路で続け、到着すれば移動を終えます。経路がなければ移動を取りやめ、人は止まったZoneに残ります（ほかの歩きと同じく`movement_replan_blocked_count`を数えます。#639）。
 
 ## 内部検証と限界
 

@@ -1,13 +1,15 @@
 //! The journal's lines: their typed values, their JSON, the head hash of a line, and the journal
-//! read back (`Journal::parse`) with the checks of format v6.
+//! read back (`Journal::parse`) with the checks of format v7 (and of format v6, which is v7
+//! without the "llm_link" lines).
 
 use serde_json::{Map, Value};
 
-use super::{corrupt, outdated, FORMAT, OUTDATED_FORMATS};
+use super::{corrupt, outdated, FORMAT, FORMAT_V6, OUTDATED_FORMATS};
 use crate::archive::SAVED_POINT_VERSION;
 use crate::checkpoint::sha256_hex;
 use crate::error::{Error, Result};
-use crate::json::Encoder;
+use crate::json::{write_float, Encoder};
+use crate::llm::{Limits, Linked, PriorityLimits, SocialLimits};
 use crate::model_version::Versions;
 
 /// Where a piece is in data.pack and what it holds: `length` compressed bytes at `offset`, which
@@ -168,6 +170,8 @@ pub struct ForkStart {
 /// of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunLine {
+    /// The format the Run is stored in: `FORMAT`, or `FORMAT_V6` of a Run stored before it.
+    pub format: &'static str,
     /// `engine:model` of the code that wrote it (`model_version::ENGINE_VERSION`).
     pub engine_version: String,
     /// The model versions the Run is computed with (`model_signatures` of its Scenario).
@@ -199,6 +203,7 @@ impl RunLine {
     /// The line of a new Run from the exported world `export`.
     pub fn new(export: &[u8], world: Option<String>, duration_minutes: i64, storing: &Storing) -> Self {
         Self {
+            format: FORMAT,
             engine_version: crate::model_version::ENGINE_VERSION.to_owned(),
             model_versions: storing.model_versions.clone(),
             compression: storing.compression.clone(),
@@ -212,9 +217,9 @@ impl RunLine {
     }
 
     /// The line of a Run from minute 0 of the same exported world as `source`, computed with the
-    /// same versions and stored as it is.
+    /// same versions and stored as it is, in this code's format.
     pub fn same_start(source: &RunLine) -> Self {
-        Self { engine_version: crate::model_version::ENGINE_VERSION.to_owned(), fork: None, ..source.clone() }
+        Self { format: FORMAT, engine_version: crate::model_version::ENGINE_VERSION.to_owned(), fork: None, ..source.clone() }
     }
 
     /// The line of the Run of a branch forked from `parent`'s Run at `minute`.
@@ -225,6 +230,12 @@ impl RunLine {
     /// The minute the Run starts at: the fork's, else 0.
     pub fn fork_minute(&self) -> i64 {
         self.fork.as_ref().map_or(0, |fork| fork.minute)
+    }
+
+    /// Whether the Run keeps how it is linked in "llm_link" lines: not a Run of format v6, which
+    /// has no such line.
+    pub fn keeps_link(&self) -> bool {
+        self.format == FORMAT
     }
 
     /// Whether `other` is the line of a Run of the same computation: the same exported world,
@@ -282,10 +293,12 @@ pub struct EndLine {
 }
 
 /// A line of the journal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Run(RunLine),
     Fork(ForkLine),
+    /// How the Run is linked from this line on (`PlainRun::linked`): None without a link.
+    Link(Option<Linked>),
     Piece(PieceLine),
     End(EndLine),
 }
@@ -341,12 +354,58 @@ fn object(fill: impl FnOnce(&mut Encoder)) -> Vec<u8> {
     out.out
 }
 
+const LINK_FIELDS: [&str; 2] = ["offline", "limits"];
+const LIMITS_FIELDS: [&str; 2] = ["social", "priority"];
+const SOCIAL_FIELDS: [&str; 6] =
+    ["stress_threshold", "cooldown_minutes", "per_agent_per_day", "global_per_day", "event_delay_minutes", "complaint_wait_minutes"];
+const PRIORITY_FIELDS: [&str; 2] = ["stress_threshold", "global_per_day"];
+
+/// The link of an "llm_link" line: `{"offline", "limits"}`, the limits as `llm::Limits::from_json`
+/// reads them, every field written. A threshold is written as the canonical encoder writes a
+/// float (`json::write_float`).
+fn link_json(linked: &Linked) -> Vec<u8> {
+    fn part(threshold: f64, counts: &[(&str, i64)]) -> Vec<u8> {
+        object(|out| {
+            key(out, "stress_threshold");
+            // The limits of a link are checked (`Limits::check`): a threshold is finite.
+            if write_float(&mut out.out, threshold).is_err() {
+                out.null();
+            }
+            for (name, count) in counts {
+                key(out, name);
+                out.int(*count);
+            }
+        })
+    }
+    let Limits { social, priority } = &linked.limits;
+    object(|out| {
+        key(out, "offline");
+        out.bool(linked.offline);
+        key(out, "limits");
+        let limits = object(|limits| {
+            key(limits, "social");
+            let counts = [
+                ("cooldown_minutes", social.cooldown_minutes),
+                ("per_agent_per_day", social.per_agent_per_day),
+                ("global_per_day", social.global_per_day),
+                ("event_delay_minutes", social.event_delay_minutes),
+                ("complaint_wait_minutes", social.complaint_wait_minutes),
+            ];
+            limits.out.extend_from_slice(&part(social.stress_threshold, &counts));
+            key(limits, "priority");
+            limits.out.extend_from_slice(&part(priority.stress_threshold, &[("global_per_day", priority.global_per_day)]));
+        });
+        out.out.extend_from_slice(&limits);
+    })
+}
+
 impl Line {
     /// The line's `kind`.
     pub fn kind(&self) -> &'static str {
         match self {
             Line::Run(_) => "run",
             Line::Fork(_) => "fork",
+            Line::Link(_) => "llm_link",
             Line::Piece(line) => line.piece.kind(),
             Line::End(_) => "end",
         }
@@ -373,7 +432,7 @@ impl Line {
             match self {
                 Line::Run(run) => {
                     key(out, "format");
-                    out.string(FORMAT);
+                    out.string(run.format);
                     key(out, "engine_version");
                     out.string(&run.engine_version);
                     key(out, "model_versions");
@@ -434,6 +493,13 @@ impl Line {
                     out.string(&fork.approved_program_hash);
                     key(out, "receipt");
                     out.string(&fork.receipt);
+                }
+                Line::Link(link) => {
+                    key(out, "link");
+                    match link {
+                        Some(linked) => out.out.extend_from_slice(&link_json(linked)),
+                        None => out.null(),
+                    }
                 }
                 Line::Piece(line) => {
                     let stored = &line.stored;
@@ -534,6 +600,7 @@ impl Line {
         match kind.as_str() {
             "run" => Self::run_line(&object),
             "fork" => Self::fork_line(&object),
+            "llm_link" => Self::link_line(&object),
             "end" => Self::end_line(&object),
             "export" => piece(Piece::Export, &[]),
             "world" => piece(Piece::World, &[]),
@@ -560,15 +627,15 @@ impl Line {
         }
     }
 
-    /// A "run" line: of this code's format, with its fork where it is a branch's.
+    /// A "run" line: of this code's format or of format v6, with its fork where it is a branch's.
     fn run_line(object: &Fields<'_>) -> Result<Line> {
         let format = object.string("format")?;
         if OUTDATED_FORMATS.contains(&format.as_str()) {
             return Err(outdated(&format));
         }
-        if format != FORMAT {
+        let Some(format) = [FORMAT, FORMAT_V6].into_iter().find(|read| *read == format) else {
             return Err(Error::Value(format!("a stored Run of format {format}: this code reads {FORMAT}")));
-        }
+        };
         let mut keys = vec![
             "kind",
             "format",
@@ -596,6 +663,7 @@ impl Line {
             .map(|(name, value)| value.as_str().map(|value| (name.clone(), value.to_owned())).ok_or_else(|| corrupt("a model version that is not text")))
             .collect::<Result<Versions>>()?;
         Ok(Line::Run(RunLine {
+            format,
             engine_version: object.string("engine_version")?,
             model_versions,
             compression: object.string("compression")?,
@@ -641,6 +709,36 @@ impl Line {
             approved_program_hash: object.string("approved_program_hash")?,
             receipt: object.string("receipt")?,
         }))
+    }
+
+    /// An "llm_link" line: how the Run is linked from it on (whether the link is offline, and its
+    /// limits, each field there and within its bounds), or null without a link.
+    fn link_line(object: &Fields<'_>) -> Result<Line> {
+        object.only(&["kind", "link"])?;
+        let link = match object.get("link")? {
+            Value::Null => return Ok(Line::Link(None)),
+            link => Fields::of(link, "link")?,
+        };
+        link.only(&LINK_FIELDS)?;
+        let limits = Fields::of(link.get("limits")?, "limits")?;
+        limits.only(&LIMITS_FIELDS)?;
+        let social = Fields::of(limits.get("social")?, "social")?;
+        social.only(&SOCIAL_FIELDS)?;
+        let priority = Fields::of(limits.get("priority")?, "priority")?;
+        priority.only(&PRIORITY_FIELDS)?;
+        let limits = Limits {
+            social: SocialLimits {
+                stress_threshold: social.number("stress_threshold")?,
+                cooldown_minutes: social.int("cooldown_minutes")?,
+                per_agent_per_day: social.int("per_agent_per_day")?,
+                global_per_day: social.int("global_per_day")?,
+                event_delay_minutes: social.int("event_delay_minutes")?,
+                complaint_wait_minutes: social.int("complaint_wait_minutes")?,
+            },
+            priority: PriorityLimits { stress_threshold: priority.number("stress_threshold")?, global_per_day: priority.int("global_per_day")? },
+        };
+        limits.check().map_err(|error| corrupt(&format!("a link's limits: {error}")))?;
+        Ok(Line::Link(Some(Linked { offline: link.flag("offline")?, limits })))
     }
 
     /// An "end" line: the minute, the counts, the parts' digests and the metrics.
@@ -725,11 +823,28 @@ impl<'a> Fields<'a> {
     fn minute(&self, name: &str) -> Result<i64> {
         i64::try_from(self.uint(name)?).map_err(|_| self.bad(name, "a minute"))
     }
+
+    /// A whole number, not negative, that an i64 holds (a limit's count or minutes).
+    fn int(&self, name: &str) -> Result<i64> {
+        i64::try_from(self.uint(name)?).map_err(|_| self.bad(name, "a count"))
+    }
+
+    /// A number (a limit's threshold).
+    fn number(&self, name: &str) -> Result<f64> {
+        match self.get(name)? {
+            Value::Number(number) => number.as_f64().ok_or_else(|| self.bad(name, "a number")),
+            _ => Err(self.bad(name, "a number")),
+        }
+    }
+
+    fn flag(&self, name: &str) -> Result<bool> {
+        self.get(name)?.as_bool().ok_or_else(|| self.bad(name, "true or false"))
+    }
 }
 
 /// A line read back: the line, its JSON text and sha256 as they are in the journal, its head hash,
 /// and the byte just after it (its "\n").
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub line: Line,
     pub json: String,
@@ -739,11 +854,14 @@ pub struct Entry {
 }
 
 /// A journal read back: its lines up to the first that is cut short or does not match its sha256
-/// (`torn` then), and what the Run had stored after each line (`state_at`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// (`torn` then), and what the Run had stored (`state_at`) and how it was linked (`link_at`) after
+/// each line.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Journal {
     entries: Vec<Entry>,
     states: Vec<State>,
+    /// How the Run was linked after each line: the last "llm_link" line's link, none before one.
+    links: Vec<Option<Linked>>,
     torn: bool,
     /// The minute of the last "saved" or "end" line.
     last_minute: Option<i64>,
@@ -774,7 +892,12 @@ impl Journal {
             }
             let line = Line::of_json(json)?;
             let state = journal.check_next(&line)?;
+            let link = match &line {
+                Line::Link(link) => *link,
+                _ => journal.links.last().copied().flatten(),
+            };
             journal.states.push(state);
+            journal.links.push(link);
             journal.entries.push(Entry {
                 head: line.head_hash(),
                 line,
@@ -796,6 +919,7 @@ impl Journal {
     /// - a "saved" line is of a later minute than the one before, within the Run's clock, of the
     ///   saved point's version, and its counts are what the Run has stored before it: every block
     ///   (the blocks are sealed before a saved point, #368 decision 2) and every record;
+    /// - an "llm_link" line changes how the Run is linked, and is not of a Run of format v6;
     /// - the "world" piece comes just before the "end" line, whose counts are what is stored;
     /// - after the "end" line, only conversation turns.
     fn check_next(&mut self, line: &Line) -> Result<State> {
@@ -867,6 +991,14 @@ impl Journal {
         };
         match line {
             Line::Run(_) | Line::Fork(_) => return Err(corrupt("a run or fork line out of its place")),
+            Line::Link(link) => {
+                if !run.keeps_link() {
+                    return Err(corrupt(&format!("an llm_link line in a Run of format {}", run.format)));
+                }
+                if *link == self.links.last().copied().flatten() {
+                    return Err(corrupt("an llm_link line that changes nothing"));
+                }
+            }
             Line::End(end) => {
                 at_minute(end.minute, false)?;
                 if end.counts != state.counts {
@@ -915,6 +1047,12 @@ impl Journal {
     /// What the Run had stored after the line `index` (a fork's Run from its base on).
     pub fn state_at(&self, index: usize) -> Result<State> {
         self.states.get(index).copied().ok_or_else(|| Error::Value(format!("the journal has no line {index}")))
+    }
+
+    /// How the Run was linked after the line `index`: the link of the last "llm_link" line up to
+    /// it, None without a link (and for a Run of format v6, which keeps no such line).
+    pub fn link_at(&self, index: usize) -> Result<Option<Linked>> {
+        self.links.get(index).copied().ok_or_else(|| Error::Value(format!("the journal has no line {index}")))
     }
 
     /// The piece line `index`; an error for a line that holds no piece.

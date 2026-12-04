@@ -41,7 +41,7 @@ its plans (texts, ids, fork minutes, interventions) are the same, the Scenarios 
 from the texts have the same hashes, and the core records the same model versions for them as the
 branches' stored Runs did (they are not view-only), as a Run is continued only then.
 
-The Projects are in the browser's folders and format v6 (#427): the server reads them, and the
+The Projects are in the browser's folders and format v7 (#427): the server reads them, and the
 browser can import each as one file (`ProjectFiles.export_project`).
 """
 

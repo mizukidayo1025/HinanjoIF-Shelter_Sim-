@@ -1,7 +1,7 @@
 """The files of a stored Run on a disk, from Python (`sheltersim_native.rules.run_files`, #426).
 
 The store (`native/store`) writes and reads the browser's folders: the records, a branch's
-`journal.jsonl` and `data.pack` of format v6, computed from its head in chunks. A holder of a
+`journal.jsonl` and `data.pack` of format v7, computed from its head in chunks. A holder of a
 branch's lock keeps others out, in this process and in another. A writer process killed while it
 holds its branch leaves the lock free and its record at its last head; a line it left cut short
 is not read, and going on from the head cuts it off and reaches the Run computed straight through.
@@ -243,8 +243,9 @@ def test_the_server_reads_the_files_an_answer_needs_and_exports_a_project(tmp_pa
 
 def test_a_run_computed_with_an_llm_keeps_its_tape_and_a_seek_answers_from_it(tmp_path):
     """A computation given an LLM link (#428, the server's Run with a Provider) keeps each call in
-    the stored Run's LLM tape; a seek between saved points answers the ticks from the tape, never
-    from a provider, and reaches the Run's world (#427)."""
+    the stored Run's LLM tape, and how the Run was linked in its "llm_link" line (#628, #629); a
+    seek between saved points links the Run the same way without being told the limits, answers
+    the ticks from the tape, never from a provider, and reaches the Run's world (#427)."""
     import dataclasses
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
@@ -290,7 +291,10 @@ def test_a_run_computed_with_an_llm_keeps_its_tape_and_a_seek_answers_from_it(tm
     reader = files.reader("p", "r", "main")
     tape = reader.records("llm_tape")
     assert tape
-    run, start, _ = reader.seek(150, llm_limits=limits)
+    [linked] = [line for line in json.loads(reader.lines_json()) if line["kind"] == "llm_link"]
+    assert linked["link"]["offline"] is False
+    assert linked["link"]["limits"]["social"]["cooldown_minutes"] == 5
+    run, start, _ = reader.seek(150)
     assert (start, run.minute()) == (120, 150)
     straight = PLAIN.PlainRun(export)
     straight.set_llm(link(), limits)

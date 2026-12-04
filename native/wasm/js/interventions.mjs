@@ -12,7 +12,7 @@
 //       approved, child_id}
 //       src/sheltersim/web/workspace.py `intervention_apply`: the draft's checks, then the child
 //       made at once, as the server's `ProjectAPI.fork` makes it (the branch at the minute, the
-//       program applied, the child's stored Run written: format v6 of run_store.mjs, which reads
+//       program applied, the child's stored Run written: format v7 of run_store.mjs, which reads
 //       the parent's pieces up to the saved point the fork's world was restored from, its base).
 //       The answer is {"status": "running", "branch_id": child, "minute": m}, and the outcome is
 //       the Run's `last_fork` (GET runs/{run}): {"status": "created", "branch_id", "minute",

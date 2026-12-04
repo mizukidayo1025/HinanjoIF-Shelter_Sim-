@@ -209,7 +209,7 @@ impl Simulation {
     }
 }
 
-// ---- The stored Run (#368: `sheltersim_core::run_store`, format v6) ------------------------------
+// ---- The stored Run (#368: `sheltersim_core::run_store`, format v7) ------------------------------
 //
 // The format of a Run the page stores (`journal.jsonl` and `data.pack`) is the core's: the page's
 // `js/run_store.mjs` opens the files, compresses and decompresses the pieces (deflate-raw), and

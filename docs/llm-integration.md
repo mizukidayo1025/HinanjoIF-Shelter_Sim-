@@ -101,7 +101,7 @@ fallbackしたtaskはruleの既定値で進むため、その分の結果はoffl
 fallbackの理由はoutcome別（max_api_calls、shared_allowance_unavailable、invalid_outputなど）、error_kind別、prompt版別に数えます。集計の表示先は次のとおりです。
 
 - sheltersim runの出力JSONのllm_status（RunのLLMの利用記録〔`GET …/runs/{run}/usage`〕の`outcomes`。offlineのRunは`not_requested`）。degradedまたはall_fallbackのときはstderrに1行の警告を出します。終了codeは0のままです。
-- Project Branchは GET /api/v1/projects/{project}/runs/{run}/branches/{branch}/llm-status。LLMで計算したRun（`runs/{run}/llm.json`のmodeが`offline`でないもの）は、保存したRunのLLMのテープ（形式v6の`llm_tape`の部品）の項目を、読み取り時に同じ規則で集計します（#463）。テープにはerror_kindがないので、`fallback_by_error_kind`はoutcome別と同じ数です。forkしたchild Branchの値には、fork前に親から引き継いだ項目も含みます。LLMなしのRunとブラウザー版は、何も問い合わせていない形（`mode: "offline"`、`not_requested`）を返します。
+- Project Branchは GET /api/v1/projects/{project}/runs/{run}/branches/{branch}/llm-status。LLMで計算したRun（`runs/{run}/llm.json`のmodeが`offline`でないもの）は、保存したRunのLLMのテープ（形式v7の`llm_tape`の部品）の項目を、読み取り時に同じ規則で集計します（#463）。テープにはerror_kindがないので、`fallback_by_error_kind`はoutcome別と同じ数です。forkしたchild Branchの値には、fork前に親から引き継いだ項目も含みます。LLMなしのRunとブラウザー版は、何も問い合わせていない形（`mode: "offline"`、`not_requested`）を返します。
 
 受理したresponse tapeはstate/input hash、model、prompt、schema版に結び付きます。tickの中の問い合わせのテープは、保存したRunの`llm_tape`の部品に保存します。過去seekは記録結果を使い、暗黙にProviderを呼びません。Branch stateが変わった場合、異なるinputにresponseを再利用しません。
 
@@ -113,9 +113,10 @@ tickの中でLLMに問い合わせる規則（支援要請の優先度`_prioriti
 - プロンプトは、#428で移したときのPythonの規則と同じ正規のJSONで、bytesも同じでした。状態のhashは中核の世界のdigestです。そのため、Pythonの経路で記録したresponse tape（PythonのCheckpointの中のもの）は再生できません。結果の世界は、ゲートの`llm_tape`のScenario（台本のProvider）が固定します。
 - ローカル版・VM版では、`sheltersim.llm.link.RouterLink`がPythonの`LLMRouter`を口につなぎます（`PlainRun.set_llm(RouterLink(router))`）。予算・呼出し上限・response tape・利用記録のobserverは、routerのものがそのまま働きます。routerが止める設定（`LLMErrorPolicy.STOP`）の誤りや口が投げた例外は、tickを止め、`advance`の`RuntimeError`の原因（`__cause__`）になります。
 - APIキーがない（offlineの）口には、中核は何も問い合わせず、世界も変えません。結果はLLMのないRunと同じです。社会の方針の判断の記録（`record_kind`が`dialogue`の行）は、保存したRunから外した後（#478）、中核も書かなくなりました（#556）。
-- 問い合わせごとに、LLMのテープの項目（作業、版、入力と状態のhash、答えの文と結果・費用）を1つ残します（`PlainRun.take_tape()`）。保存の形式v6では`llm_tape`の部品に入ります。プロンプトとモデルの自由な文（優先度の`rationale`）は残しません。
+- 問い合わせごとに、LLMのテープの項目（作業、版、入力と状態のhash、答えの文と結果・費用）を1つ残します（`PlainRun.take_tape()`）。保存の形式v7では`llm_tape`の部品に入ります。プロンプトとモデルの自由な文（優先度の`rationale`）は残しません。
 - 保存した点の間の分を開くときは、前の保存した点に戻し、その点の件数より後のテープの項目で計算し直します（`PlainRun.set_llm_replay`、中核の`llm::Replay`）。順が違う問い合わせや、テープより先の問い合わせはtickを止めます。過去の計算でProviderを呼ぶことはありません。続きを計算するときは、テープの後に渡した口へ進みます。
-- 社会の方針の上限（`SocialRuntimeLimits`、`SupportPriorityLimits`）の値と出典は、中核の`llm::Limits`にあります（ASM-EVENT-TRIGGERED-SOCIAL-LIMITS-V1、ASM-SUPPORT-PRIORITY-LIMITS-V1）。テストだけが`set_llm`の`limits`で変えます。
+- 保存したRunは、口のつなぎ方（offlineかどうかと、上限`llm::Limits`）を目録の`llm_link`の行に残します（形式v7、#628・#629。`PlainRun::linked`を`RunWriter::take`が読み、つなぎ方が変わるたびに、そのつなぎ方で計算した分の部品より前に1行書きます。口は、その口で計算する最初のtickより前に渡します）。保存した点の間の分を開くときは、その分を計算したときのつなぎ方で、テープから答える口をつなぎ直します。口のある計算は、問い合わせない場合も、見送った件数（`support_priority_runtime_v1`の`skipped_by_reason`）を世界に書きます。そのため、まだ1件も問い合わせていない（テープが0件の）Runも、口をつなぎ直さないと別の世界になります（#628）。上限が違っても、問い合わせるか見送るかが変わって別の世界になります（#629）。形式v6のRunにはこの行がないので、前と同じく、テープのあるRunにだけ、呼ぶ側が伝える上限（既定はモデルの上限）で口をつなぎます。
+- 社会の方針の上限（`SocialRuntimeLimits`、`SupportPriorityLimits`）の値と出典は、中核の`llm::Limits`にあります（ASM-EVENT-TRIGGERED-SOCIAL-LIMITS-V1、ASM-SUPPORT-PRIORITY-LIMITS-V1）。テストだけが`set_llm`の`limits`で変えます。変えた上限は、保存したRunの`llm_link`の行に残ります。
 - ブラウザー版の中継（#287）も、同じ作業と答えのJSONで口を作れます。まだつないでいません（tickの中から呼ぶには同期の呼び出しが要るためです）。
 
 ## 結果の分析を中核で行う（#463）

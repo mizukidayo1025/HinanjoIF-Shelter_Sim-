@@ -13,7 +13,7 @@
 // branches' heads), has the server's sha256, and a refusal the server's body. Then: the core's
 // catalog of operators (`GET {project}/contracts`) and a typed `program` built from it, as the
 // screen's builder builds it (#584), are answered; the questions' turns are kept in the branch's
-// stored Run, the child's stored Run is of format v6, starts at the fork and reads its parent's
+// stored Run, the child's stored Run is of format v7, starts at the fork and reads its parent's
 // pieces up to its base (no copy of them), and it reads back to its digests.
 //
 // Then the questions, previews and analysis reports the server answered with an API key (#470,
@@ -305,7 +305,7 @@ console.log(`${fixture.cases.length + withLlm.cases.length} answers compared wit
   check(broken.status === 400 && JSON.parse(broken.body).code === "invalid_effect_program", `a program the contract refuses: ${broken.status} ${broken.body}`);
 }
 
-// The child's stored Run: format v6, its "run" line holds the fork, it starts at the fork's minute,
+// The child's stored Run: format v7, its "run" line holds the fork, it starts at the fork's minute,
 // it reads its parent's pieces up to its base (it holds no exported world of its own), and it reads
 // back to its digests. Without its parent's, it is not read.
 {

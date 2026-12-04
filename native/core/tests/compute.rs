@@ -430,3 +430,257 @@ fn a_step_is_json_a_host_in_another_language_reads() {
     assert_eq!(value["record"]["parent_branch_id"], Value::Null);
     assert_eq!(Step::Compute.to_json(), r#"{"do":"compute"}"#);
 }
+
+/// Everyone eligible, no cap and no cooldown: the limits the linked Runs here are computed within.
+const OPEN_LIMITS: &[u8] =
+    br#"{"social":{"stress_threshold":0.0,"cooldown_minutes":0,"global_per_day":1000,"per_agent_per_day":1000},"priority":{"stress_threshold":0.0,"global_per_day":1000}}"#;
+
+/// Answers each task with the first choice it allows (a priority of 1), as `llm_link.rs`'s fake.
+struct FirstChoice;
+
+impl sheltersim_core::llm::LlmLink for FirstChoice {
+    fn complete(&mut self, task: &sheltersim_core::llm::Task) -> sheltersim_core::error::Result<sheltersim_core::llm::Reply> {
+        use sheltersim_core::llm;
+        let input: Value = serde_json::from_str(&task.input_text).unwrap();
+        let text = match task.task {
+            llm::SUPPORT_PRIORITY => r#"{"priority":1,"rationale":"r"}"#.to_owned(),
+            llm::SOCIAL_SUPPORT_REQUEST => r#"{"action":"offer_reassurance"}"#.to_owned(),
+            _ => {
+                serde_json::json!({"event_id": input["event_id"], "action": input["allowed_choices"][0], "reason_short": input["reason_codes"][0]}).to_string()
+            }
+        };
+        Ok(llm::Reply {
+            text,
+            outcome: "recorded".to_owned(),
+            fallback_used: false,
+            cache_hit: false,
+            model_id: Some("claude-haiku-test".to_owned()),
+            estimated_cost_usd: 0.0,
+            api_request_count: 1,
+            input_tokens: 1,
+            output_tokens: 1,
+        })
+    }
+}
+
+/// An EffectProgram that adds one staff member to the zone `zone` at `minute`, as approved (its
+/// JSON text).
+fn staff_program(minute: i64, zone: &str) -> String {
+    serde_json::json!({
+        "compiler_provenance": {"compiler_kind": "offline_rule", "compiler_version": "h06-offline-v1"},
+        "effects": [{
+            "effect_id": "effect-1-add_staff",
+            "op": "add_staff",
+            "parameters": {"count": 1},
+            "policy_dependencies": ["staff_operations"],
+            "source_id": "test",
+            "start_minute": minute,
+            "target_selector": {"kind": "zone", "target_id": zone},
+            "units": "staff_member"
+        }],
+        "narrative": "test",
+        "program_id": "fork-test",
+        "simulation_start_minute": minute,
+        "source_text": "add one staff",
+        "support_mode": "native"
+    })
+    .to_string()
+}
+
+/// A fork of a Run computed with a link within limits that are not the model's defaults, made
+/// between two saved points: the parent's Run at the fork's minute is the one the Run reached
+/// there, and the child gone on with the same link and limits is the Run that applied the program
+/// at that minute without stopping (#629). The host gives the fork nothing: the parent's stored Run
+/// says how it was linked.
+#[test]
+fn a_fork_between_saved_points_of_a_run_with_its_own_llm_limits_is_the_runs_world() {
+    use sheltersim_core::llm::Limits;
+    use sheltersim_core::plain::PlainRun;
+    let limits = Limits::from_json(OPEN_LIMITS).unwrap();
+    let export = data("tick_core.json");
+    let start = Start { export: export.clone(), world: Some("generated".to_owned()), save_every: 300 };
+    let mut memory = Memory::new();
+    let at = Where::new("p", "r", "main");
+    assert_eq!(memory.run(&mut Procedure::start(at.clone(), start)), Step::Done);
+    let duration = sheltersim_core::compute::plain_run(&export, Some("generated")).unwrap().duration().unwrap();
+    // The parent computed to its end with the link, within the open limits.
+    let mut going = Procedure::go_on(at.clone(), duration);
+    let mut linked = false;
+    while memory.run(&mut going) == Step::Compute {
+        if !linked {
+            going.run_mut().unwrap().set_llm(Box::new(FirstChoice), limits).unwrap();
+            linked = true;
+        }
+        going.advance(60).unwrap();
+    }
+    assert_eq!(going.status(), Some("completed"));
+    let journal = Journal::parse(&memory.files[&key(&at, "journal.jsonl")]).unwrap();
+    assert!(journal.end().unwrap().counts.tape > 0);
+    let points: Vec<i64> = journal.saved_points().iter().map(|index| journal.saved(*index).unwrap().minute).collect();
+    assert_eq!(points, [300, duration]);
+
+    // The Run that did not stop: the same link and limits, the program applied at the minute. The
+    // state there with the program applied, and at the end.
+    let straight = |minute: i64| {
+        let mut run = PlainRun::of_worlds_json(&export, "generated").unwrap();
+        run.set_llm(Box::new(FirstChoice), limits).unwrap();
+        assert_eq!(run.advance(minute as u64).unwrap(), minute as u64);
+        run.apply_effect_program_json(staff_program(minute, "staff").as_bytes()).unwrap();
+        let at_minute = run.state_digest().unwrap();
+        let left = (duration - minute) as u64;
+        assert_eq!(run.advance(left).unwrap(), left);
+        (at_minute, run.state_digest().unwrap())
+    };
+    // The fork at the minute (the child's state hash there), then the child gone on with the same
+    // link and limits to the end.
+    let mut forked = |child: &str, minute: i64| {
+        let request = ForkRequest {
+            parent: "main".to_owned(),
+            child: child.to_owned(),
+            minute,
+            program: staff_program(minute, "staff"),
+            approved_program_hash: "x".to_owned(),
+            state_hash: None,
+        };
+        let mut fork = Procedure::fork("p", "r", request);
+        assert_eq!(memory.run(&mut fork), Step::Done);
+        let at_minute = fork.state_hash().to_owned();
+        let mut going = Procedure::go_on(Where::new("p", "r", child), duration);
+        let mut linked = false;
+        while memory.run(&mut going) == Step::Compute {
+            if !linked {
+                going.run_mut().unwrap().set_llm(Box::new(FirstChoice), limits).unwrap();
+                linked = true;
+            }
+            going.advance(60).unwrap();
+        }
+        assert_eq!(going.status(), Some("completed"));
+        (at_minute, going.run().unwrap().state_digest().unwrap())
+    };
+    // At a saved point, the fork is the Run that did not stop.
+    assert_eq!(forked("c300", 300), straight(300));
+    // Between two saved points, it is the same Run too.
+    let (fork_at, fork_end) = forked("c301", 301);
+    let (straight_at, straight_end) = straight(301);
+    assert_eq!(fork_at, straight_at, "the child at the fork's minute is not the Run that applied the program there");
+    assert_eq!(fork_end, straight_end, "the child at the end is not the Run that applied the program at the minute");
+}
+
+/// The "llm_link" lines of a branch's journal: each one's index and link.
+fn link_lines(memory: &Memory, at: &Where) -> Vec<(usize, Option<sheltersim_core::llm::Linked>)> {
+    let journal = Journal::parse(&memory.files[&key(at, "journal.jsonl")]).unwrap();
+    let lines = journal.entries().iter().enumerate();
+    lines
+        .filter_map(|(index, entry)| match entry.line {
+            sheltersim_core::run_store::Line::Link(link) => Some((index, link)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A branch's stored Run says how it is linked once, before the first pieces computed with the
+/// link, however often it is gone on with (#628, #629). A fork's says it again, as the seek linked
+/// the parent's Run, so the child is sought without its parent's lines. Gone on with without a link,
+/// the Run is still linked as it was, to its tape: a call past the tape's end stops the
+/// computation instead of computing another world.
+#[test]
+fn a_stored_run_says_once_how_it_is_linked_and_a_forks_says_it_again() {
+    use sheltersim_core::llm::{Limits, Linked, REPLAY_MISSING};
+    let limits = Limits::from_json(OPEN_LIMITS).unwrap();
+    let linked = Some(Linked { offline: false, limits });
+    let export = data("tick_core.json");
+    let start = Start { export: export.clone(), world: Some("generated".to_owned()), save_every: 120 };
+    let mut memory = Memory::new();
+    let at = Where::new("p", "r", "main");
+    assert_eq!(memory.run(&mut Procedure::start(at.clone(), start)), Step::Done);
+    let duration = sheltersim_core::compute::plain_run(&export, Some("generated")).unwrap().duration().unwrap();
+    // Goes on to `target` 50 ticks at a time, the Run given the link before its first tick.
+    let go_on_linked = |memory: &mut Memory, at: &Where, target: i64| {
+        let mut going = Procedure::go_on(at.clone(), target);
+        let mut given = false;
+        while memory.run(&mut going) == Step::Compute {
+            if !given {
+                going.run_mut().unwrap().set_llm(Box::new(FirstChoice), limits).unwrap();
+                given = true;
+            }
+            going.advance(50).unwrap();
+        }
+        going.status().unwrap()
+    };
+    assert!(link_lines(&memory, &at).is_empty());
+    assert_eq!(go_on_linked(&mut memory, &at, 200), "paused");
+    // After the "run" and "export" lines, before the first pieces of the ticks.
+    assert_eq!(link_lines(&memory, &at), [(2, linked)]);
+    assert_eq!(go_on_linked(&mut memory, &at, duration), "completed");
+    assert_eq!(link_lines(&memory, &at), [(2, linked)]);
+    let journal = Journal::parse(&memory.files[&key(&at, "journal.jsonl")]).unwrap();
+    assert!(journal.end().unwrap().counts.tape > 0);
+
+    // A fork between two saved points: the child's stored Run says how it is linked after its
+    // "run" and "fork" lines, before its first saved point.
+    let request = ForkRequest {
+        parent: "main".to_owned(),
+        child: "child".to_owned(),
+        minute: 250,
+        program: staff_program(250, "staff"),
+        approved_program_hash: "x".to_owned(),
+        state_hash: None,
+    };
+    assert_eq!(memory.run(&mut Procedure::fork("p", "r", request)), Step::Done);
+    let child = Where::new("p", "r", "child");
+    assert_eq!(link_lines(&memory, &child), [(2, linked)]);
+    // Gone on with without a link: linked as it was, with nothing left on the tape to answer from.
+    let mut going = Procedure::go_on(child.clone(), duration);
+    assert_eq!(memory.run(&mut going), Step::Compute);
+    assert_eq!(going.run().unwrap().linked(), linked);
+    let stopped = loop {
+        match going.advance(50) {
+            Ok(_) => assert_eq!(memory.run(&mut going), Step::Compute, "the child reached its end without a call"),
+            Err(failure) => break text(failure),
+        }
+    };
+    assert!(stopped.contains(REPLAY_MISSING), "{stopped}");
+    // Given its link again, it goes on to the end, and says nothing more of it.
+    assert_eq!(go_on_linked(&mut memory, &child, duration), "completed");
+    assert_eq!(link_lines(&memory, &child), [(2, linked)]);
+}
+
+/// A stored Run of format v6 is gone on with as it is (`computed_v6`: the fixture `computed` as the
+/// code before format v7 wrote it, #628): going on from its head writes the lines that code wrote,
+/// byte for byte, and no other, so the Run stays of format v6. A fork made of it is a Run of this
+/// code's format, which reads its parent's pieces.
+#[test]
+fn a_run_of_format_v6_is_gone_on_with_as_it_is() {
+    use sheltersim_core::run_store::{FORMAT, FORMAT_V6};
+    let v6 = fixture("computed_v6");
+    let mut memory = Memory::new();
+    let at = Where::new("p", "r", "main");
+    memory.run(&mut Procedure::start(at.clone(), tick_start(360)));
+    assert_eq!(memory.go_on(&at, 360 + 140, 60), "paused");
+    // The same Run as the code before wrote it up to here: the same lines but the first (the "run"
+    // line, of format v6), their pieces at the same places.
+    let first = |bytes: &[u8]| bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let ours = memory.files[&key(&at, "journal.jsonl")].clone();
+    let rest = &ours[first(&ours)..];
+    assert!(v6[first(&v6)..].starts_with(rest) && ours[..first(&ours)] != v6[..first(&v6)]);
+    memory.files.insert(key(&at, "journal.jsonl"), [&v6[..first(&v6)], rest].concat());
+    assert_eq!(memory.go_on(&at, duration(), 60), "completed");
+    assert!(memory.files[&key(&at, "journal.jsonl")] == v6, "the journal is not the one the code before format v7 wrote");
+    assert_eq!(sha256_hex(&memory.files[&key(&at, "data.pack")]), summary("computed")["data_sha256"].as_str().unwrap());
+    assert_eq!(Journal::parse(&v6).unwrap().run().unwrap().format, FORMAT_V6);
+    // A fork of it at a minute between its saved points, gone on with to the end.
+    let request = ForkRequest {
+        parent: "main".to_owned(),
+        child: "child".to_owned(),
+        minute: 400,
+        program: staff_program(400, "information_desk"),
+        approved_program_hash: "x".to_owned(),
+        state_hash: None,
+    };
+    assert_eq!(memory.run(&mut Procedure::fork("p", "r", request)), Step::Done);
+    let child = Where::new("p", "r", "child");
+    assert_eq!(memory.go_on(&child, duration(), 60), "completed");
+    let journal = Journal::parse(&memory.files[&key(&child, "journal.jsonl")]).unwrap();
+    assert_eq!((journal.run().unwrap().format, journal.fork().unwrap().base.minute), (FORMAT, 360));
+    assert!(memory.files[&key(&at, "journal.jsonl")] == v6, "the fork changed its parent's journal");
+}

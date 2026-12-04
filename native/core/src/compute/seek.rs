@@ -1,7 +1,13 @@
 //! The seek of a stored Run (#501): the Run at a minute, restored from the nearest saved point at or
 //! before it (with the stored log and samples it needs) or built from the exported world at minute
-//! 0, then computed to the minute, the ticks of a Run that kept an LLM tape answered from the tape's
-//! entries after the restored point's count (`llm::Replay`, #428): a seek never asks a provider.
+//! 0, then computed to the minute. The Run is linked as the stored Run says it was for those ticks
+//! (its "llm_link" lines: whether the link was offline, and its limits; #628, #629), with a link
+//! that answers from the LLM tape's entries after the restored point's count (`llm::Replay`, #428):
+//! a seek never asks a provider. A Run that was linked and has asked nothing yet is linked too: its
+//! rules count what they do not ask.
+//!
+//! A stored Run of format v6 does not say how it was linked: it is linked where it kept a tape, as
+//! the host says (`Replaying`), as it was before format v7.
 //!
 //! The seek is taken once here, without I/O, for every reader: the computing procedure's
 //! (`Procedure`, going on and forking), the store's (`sheltersim_store::stored::StoredRun::seek_with`)
@@ -13,12 +19,13 @@
 use crate::answers::{Answer, Failure, Refusal};
 use crate::archive::Restore;
 use crate::error::Error;
-use crate::llm::{Limits, Replay};
+use crate::llm::{Limits, Linked, Replay};
 use crate::plain::PlainRun;
 use crate::run_store::{records, Chain, RecordKind, Seek};
 
-/// How a seek answers the LLM's calls of a Run that kept a tape: whether the Run was offline, and
-/// the limits its rules asked within.
+/// How a seek links a stored Run of format v6 that kept a tape, which does not say it itself:
+/// whether the Run was offline, and the limits its rules asked within. A stored Run of format v7
+/// says how it was linked, and the seek does not read this.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Replaying {
     pub offline: bool,
@@ -51,6 +58,9 @@ pub struct Seeker {
     seek: Seek,
     world: Option<String>,
     replaying: Replaying,
+    /// How the stored Run says it was linked for the ticks after the line restored
+    /// (`Journal::link_after`); None for a Run of format v6, which does not say.
+    linked: Option<Option<Linked>>,
     reading: Reading,
     /// The piece asked for and not yet given: what it is read for, and its position.
     asked: Option<(Reading, usize)>,
@@ -72,14 +82,17 @@ impl Seeker {
     /// Run, and for a fork's Run without a saved point to start from (`Chain::seek`).
     pub fn new(chain: &Chain, minute: i64, replaying: Replaying) -> Answer<Self> {
         let seek = chain.seek(minute)?;
+        let leaf = chain.leaf();
         let tape_from = match seek.from {
-            Some(point) => chain.leaf().saved(point)?.counts.tape as usize,
+            Some(point) => leaf.saved(point)?.counts.tape as usize,
             None => 0,
         };
+        let linked = if leaf.run()?.keeps_link() { Some(leaf.link_after(seek.base)?) } else { None };
         Ok(Self {
             seek,
-            world: chain.leaf().run()?.world.clone(),
+            world: leaf.run()?.world.clone(),
             replaying,
+            linked,
             reading: Reading::Export,
             asked: None,
             export: None,
@@ -181,8 +194,9 @@ impl Seeker {
         Ok(())
     }
 
-    /// The Run built from the exported world where no saved point was restored, then its LLM's
-    /// calls answered from the tape's entries after the restored point's count.
+    /// The Run built from the exported world where no saved point was restored, then linked as it
+    /// was for the ticks after: its LLM's calls answered from the tape's entries after the restored
+    /// point's count.
     fn restored(&mut self) -> Answer<()> {
         if self.run.is_none() {
             let export = self.export.as_deref().expect("read");
@@ -191,12 +205,17 @@ impl Seeker {
                 None => PlainRun::of_json(export)?,
             });
         }
-        if !self.tape.is_empty() {
+        let linked = match self.linked {
+            Some(linked) => linked,
+            // Format v6: linked where the Run kept a tape, as the host says.
+            None => (!self.tape.is_empty()).then_some(Linked { offline: self.replaying.offline, limits: self.replaying.limits }),
+        };
+        if let Some(linked) = linked {
             let entries = self.tape.get(self.tape_from..).ok_or_else(|| refused("the stored Run's LLM tape is shorter than its saved point counts"))?;
-            let replay = Replay::new(entries, self.replaying.offline)?;
-            self.run.as_mut().expect("the Run").set_llm(Box::new(replay), self.replaying.limits)?;
-            self.tape = Vec::new();
+            let replay = Replay::new(entries, linked.offline)?;
+            self.run.as_mut().expect("the Run").set_llm(Box::new(replay), linked.limits)?;
         }
+        self.tape = Vec::new();
         Ok(())
     }
 

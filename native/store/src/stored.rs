@@ -1,5 +1,5 @@
 //! A branch's stored Run in its folder: `data.pack` and `journal.jsonl` (the core's
-//! `run_store`, format v6), written by `StoredRunWriter` and read by `StoredRun`, as the browser's
+//! `run_store`, format v7), written by `StoredRunWriter` and read by `StoredRun`, as the browser's
 //! `run_store.mjs` writes and reads them.
 //!
 //! Writing (`StoredRunWriter::flush`): for each item the core queued, a piece compressed (deflate-
@@ -359,10 +359,12 @@ impl StoredRun {
         self.seek_with(minute, &Replaying::default())
     }
 
-    /// `seek`, and for a Run that kept an LLM tape (`llm_tape` pieces, #428) the ticks after the
-    /// restored point answered from the tape's entries after that point's count, within
-    /// `replaying`'s limits: a seek never asks a provider, and reaches the world the Run reached
-    /// with its link. The core's seek (`compute::Seeker`, #501), its pieces read from the files.
+    /// `seek`, the Run linked as the stored Run says it was for the ticks after the restored point
+    /// (its "llm_link" lines, #628, #629), and those ticks answered from the LLM tape's entries
+    /// after that point's count (`llm_tape` pieces, #428): a seek never asks a provider, and
+    /// reaches the world the Run reached with its link. A Run of format v6 does not say how it was
+    /// linked: it is linked where it kept a tape, as `replaying` says (within its limits). The
+    /// core's seek (`compute::Seeker`, #501), its pieces read from the files.
     pub fn seek_with(&mut self, minute: i64, replaying: &Replaying) -> Result<Sought> {
         let mut seeker = Seeker::new(&self.chain, minute, *replaying)?;
         seeker.give_export(self.export_bytes()?);

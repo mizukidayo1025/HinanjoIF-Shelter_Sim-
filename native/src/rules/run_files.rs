@@ -1,6 +1,6 @@
 //! The files of the stored Runs on a disk (`sheltersim_store`, #426) for Python callers: a store's
 //! records in the browser's shapes, its locks (the Python server's, on the same files), its limit,
-//! a branch's stored Run of format v6 written and read, a branch computed from its head in chunks,
+//! a branch's stored Run of format v7 written and read, a branch computed from its head in chunks,
 //! a fork and a question's turn. The local and VM servers compute into and read from these
 //! (#427).
 //!
@@ -550,9 +550,11 @@ impl StoredRun {
     }
 
     /// The Run at `minute`, restored from the nearest saved point at or before it and computed to
-    /// it: `(PlainRun, the minute it was computed from, the branch's line restored)`. The ticks of
-    /// a Run that kept an LLM tape answer from it, within `llm_limits` (the JSON of `llm::Limits`
-    /// the Run was computed with; the model's defaults where None).
+    /// it: `(PlainRun, the minute it was computed from, the branch's line restored)`. The Run is
+    /// linked as the stored Run says it was (its "llm_link" lines, #628, #629), and the ticks
+    /// answer from its LLM tape. `llm_limits` is read for a Run of format v6 only, which does not
+    /// say how it was linked: one that kept a tape answers from it within them (the JSON of
+    /// `llm::Limits` the Run was computed with; the model's defaults where None).
     #[pyo3(signature = (minute, llm_limits=None))]
     fn seek(&mut self, minute: i64, llm_limits: Option<&[u8]>) -> PyResult<(PlainRun, i64, usize)> {
         let limits = llm_limits.map_or(Ok(Limits::default()), |raw| Limits::from_json(raw).or_py())?;

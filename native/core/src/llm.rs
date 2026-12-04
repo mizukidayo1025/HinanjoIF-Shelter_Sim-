@@ -322,6 +322,15 @@ impl Limits {
     }
 }
 
+/// How a Run is linked (`PlainRun::set_llm`): whether its link is offline, and the limits its
+/// rules ask within. A stored Run keeps it (`run_store`'s "llm_link" line, #628, #629), and a seek
+/// links the Run it restores the same way (`compute::Seeker`, with a `Replay`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Linked {
+    pub offline: bool,
+    pub limits: Limits,
+}
+
 // ---- The answer ------------------------------------------------------------------------------------
 
 /// The answer `text` read against `schema` (`validate_task_output` of `llm/contracts.py`: the

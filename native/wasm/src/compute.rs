@@ -269,8 +269,9 @@ impl Seeker {
 
 #[wasm_bindgen]
 impl Seeker {
-    /// The seek of `chain` to `minute`: an error for a minute out of the Run. The LLM's calls of a
-    /// Run that kept a tape are answered from it within the model's limits.
+    /// The seek of `chain` to `minute`: an error for a minute out of the Run. The Run is linked as
+    /// its stored Run says it was, its LLM's calls answered from the tape; a Run of format v6,
+    /// which does not say, where it kept a tape, within the model's limits.
     #[wasm_bindgen(constructor)]
     pub fn new(chain: &Chain, minute: f64) -> Result<Seeker, JsError> {
         let inner = compute::Seeker::new(&chain.inner, minute_of(minute)?, compute::Replaying::default()).map_err(failed)?;

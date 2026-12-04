@@ -9,6 +9,7 @@ use crate::archive::{self, LogReader, Restore, SampleReader};
 use crate::checkpoint::sha256_hex;
 use crate::error::{Error, Result};
 use crate::json::Encoder;
+use crate::llm::Linked;
 
 /// What a head is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,17 @@ impl Journal {
             Piece::Saved(saved) => Ok(saved),
             other => Err(Error::Value(format!("the journal's line {index} is not a saved point but {}", other.kind()))),
         }
+    }
+
+    /// How the Run was linked for the ticks after the line `index` (a line a seek restores: a
+    /// saved point, or the exported world): as the "llm_link" lines up to the next saved point or
+    /// the "end" line say, where those ticks' pieces end; as the lines read so far say where there
+    /// is none yet. A link is given before a computation's first tick, and its line is written
+    /// before that computation's first pieces (`RunWriter::take`).
+    pub fn link_after(&self, index: usize) -> Result<Option<Linked>> {
+        let stored = |entry: &super::journal::Entry| matches!(entry.line, Line::Piece(PieceLine { piece: Piece::Saved(_), .. }) | Line::End(_));
+        let next = self.entries().iter().enumerate().skip(index + 1).find(|(_, entry)| stored(entry)).map(|(at, _)| at);
+        self.link_at(next.unwrap_or(self.entries().len().saturating_sub(1)).max(index))
     }
 
     /// The conversation turns' pieces of this branch, in order.

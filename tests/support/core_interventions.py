@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from support.core_api_answers import _isolated, normalize
+from support.llm import fake_anthropic
 from support.paths import FIXTURES
 
 EVACUEES = 12
@@ -287,11 +288,10 @@ def _llm_cases(api: Any, heads: Any) -> list[dict[str, Any]]:
 
     cases: list[dict[str, Any]] = []
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setenv("SHELTERSIM_LLM_MODE", "record")
+        fake_anthropic(monkeypatch, provider)
         # The Run's allowance holds every call of the cases (10 by default; #608's retry adds
         # calls).
         monkeypatch.setenv("SHELTERSIM_LLM_MAX_API_CALLS", "20")
-        monkeypatch.setattr("sheltersim.llm.provider.AnthropicProvider", lambda _key: provider)
         monkeypatch.setattr(RouterLink, "complete", keep)
         context = None
         for branch_id, question, answers in LLM_QUESTIONS:

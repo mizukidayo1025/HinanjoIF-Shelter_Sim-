@@ -6,7 +6,11 @@
 //! Run's two routers (people's and staff's) for the epoch they were built in. The epoch changes at
 //! the Run's start and after a dispatch that applied a geometry or structure event
 //! (`Routes::refresh`, called by `rules::dispatch`). It is a snapshot on purpose: an edge closed
-//! later in the same dispatch is not seen until the next refresh.
+//! later in the same dispatch is not seen until the next refresh. A router is built when a route
+//! is first asked in its epoch, and nothing saves it; so a dispatch with such an event due builds,
+//! before its first event, the people's router where the Run holds none
+//! (`propose::hold_people_router`, #664), and its events read the space of before it whether the
+//! Run asked a route earlier or was restored since.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};

@@ -91,6 +91,8 @@ def validate_spatial_constraints(scenario: Any) -> None:
     from sheltersim.contracts.extensions import FacilityGeometry
 
     spec = SpatialConstraints.model_validate(raw)
+    if scenario.model_configs.get("facility_geometry") is None:
+        raise ValueError("spatial_constraints requires facility_geometry")
     geometry = FacilityGeometry.model_validate(scenario.model_configs["facility_geometry"])
     walls = {wall.id: wall for wall in spec.walls}
     if len(walls) != len(spec.walls) or len({o.id for o in spec.openings}) != len(spec.openings):

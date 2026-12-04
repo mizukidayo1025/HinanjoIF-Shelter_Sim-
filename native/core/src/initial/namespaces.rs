@@ -31,9 +31,10 @@ use crate::world::World;
 /// `RESOURCE_IDS`, in their order.
 pub(crate) const RESOURCE_IDS: [&str; 2] = ["water_ml", "food_meal_units"];
 
-/// `H03_EVENT_TYPES`.
-pub(crate) const H03_EVENT_TYPES: [&str; 6] =
-    ["resource_delivery", "delivery_delayed", "water_outage", "water_restored", "staff_unavailable", "staff_shift_change"];
+/// `H03_EVENT_TYPES`: the events that opt into `operational_events_v1` by being planned. A
+/// `resource_delivery` is not one of them: it opts in only with a `shipment_id`
+/// (`operational_enabled`), and without one it is a delivery to the ledger alone.
+pub(crate) const H03_EVENT_TYPES: [&str; 5] = ["delivery_delayed", "water_outage", "water_restored", "staff_unavailable", "staff_shift_change"];
 
 const SHARED_OPERATIONS_POLICY: &str = "shared-operations-v1";
 

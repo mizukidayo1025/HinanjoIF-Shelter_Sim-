@@ -131,3 +131,51 @@ fn what_is_not_a_scenario_is_an_error_not_a_panic() {
         let _ = initial::entry(&raw);
     }
 }
+
+/// A planned delivery to the ledger alone: a `resource_delivery` without a `shipment_id`.
+fn ledger_delivery(sequence: i64) -> Value {
+    serde_json::json!({
+        "causation_id": null, "due_minute": 600, "event_type": "resource_delivery", "id": "delivery-water",
+        "kind": "exogenous", "payload": {"quantity": 1000, "resource_id": "water_ml", "warehouse_id": "main_warehouse"},
+        "priority": 0, "provenance": {"source_id": "ASM-STANDARD-PROVISIONING-V1", "source_type": "assumption"},
+        "sequence": sequence, "source_id": "ASM-STANDARD-PROVISIONING-V1"
+    })
+}
+
+/// Whether the world at minute 0 of `scenario` keeps `operational_events_v1`.
+fn keeps_operational_events(scenario: &Value) -> bool {
+    let entry: Value = serde_json::from_slice(&initial::entry(&serde_json::to_vec(scenario).unwrap()).unwrap()).unwrap();
+    entry["world"]["model_state"].get("operational_events_v1").is_some()
+}
+
+#[test]
+fn a_ledger_only_delivery_does_not_opt_into_operational_events() {
+    // `operational_enabled` (#657): only the five H03 events, a resource_delivery with a
+    // shipment_id, or model_configs.operational_events keep operational_events_v1.
+    let mut scenario: Value = serde_json::from_str(world_case("hundred")["scenario"].as_str().unwrap()).unwrap();
+    assert!(keeps_operational_events(&scenario), "the config opts in");
+    scenario["model_configs"].as_object_mut().unwrap().remove("operational_events");
+    assert!(!keeps_operational_events(&scenario), "no event and no config");
+    let mut shipped = scenario.clone();
+    let mut with_shipment = ledger_delivery(0);
+    with_shipment["payload"]["shipment_id"] = serde_json::json!("water-shipment");
+    shipped["scheduled_events"] = serde_json::json!([with_shipment]);
+    assert!(keeps_operational_events(&shipped), "a shipment opts in");
+    scenario["scheduled_events"] = serde_json::json!([ledger_delivery(0)]);
+    assert!(!keeps_operational_events(&scenario), "a delivery without a shipment_id kept operational_events_v1");
+}
+
+#[test]
+fn a_planned_sequence_that_leaves_no_next_sequence_is_refused_not_a_panic() {
+    // The event counter starts one past the last planned sequence (#658). `ScenarioSpec` bounds a
+    // planned event's `sequence` only from below, but the core's sequences are i64: past i64::MAX - 1
+    // there is no next one, and the Scenario is refused for that, not with a panic or a counter
+    // wrapped below zero.
+    let mut scenario: Value = serde_json::from_str(world_case("hundred")["scenario"].as_str().unwrap()).unwrap();
+    scenario["scheduled_events"] = serde_json::json!([ledger_delivery(i64::MAX - 1)]);
+    let entry: Value = serde_json::from_slice(&initial::entry(&serde_json::to_vec(&scenario).unwrap()).unwrap()).unwrap();
+    assert_eq!(entry["world"]["id_counters"]["event"], serde_json::json!(i64::MAX));
+    scenario["scheduled_events"] = serde_json::json!([ledger_delivery(i64::MAX)]);
+    let refused = initial::entry(&serde_json::to_vec(&scenario).unwrap()).err().map(|error| format!("{error:?}"));
+    assert_eq!(refused.as_deref(), Some("Value(\"a planned event's sequence leaves no next event sequence\")"));
+}

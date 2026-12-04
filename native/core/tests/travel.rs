@@ -664,6 +664,7 @@ fn a_person_whose_route_closed_stops_and_is_blocked_with_no_other_route() {
         beds: Beds { overlay: &Held::Absent, movement: &Held::Held, schema: &schema, walking: &section, geo: Some(&geo) },
         movement: &section,
         staff_service: &staff,
+        lifecycle: &Held::Absent,
     };
     let journey = replan::journey_of(&world, "a1").unwrap().unwrap();
     assert!(replan::journey_of(&world, "a2").unwrap().is_none());

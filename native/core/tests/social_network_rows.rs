@@ -20,9 +20,9 @@ use sheltersim_core::row::Field;
 use sheltersim_core::rules::social_dialogue::{
     capture_context, context_problem, AFFECT_INVALID, NEEDS_INVALID, NOT_ITS_EVENT, NOT_ONE_OR_TWO, NOT_UNIT, STATE_FIELDS,
 };
-use sheltersim_core::rules::social_network::{observe_event, observes_event, BOUND_REACHED};
+use sheltersim_core::rules::social_network::{observe_event, observes_event};
 use sheltersim_core::state::body_state::{BodyRow, NAME as BODY};
-use sheltersim_core::state::social_network::{Relationship, SocialNetworkRow, NAME as NETWORK};
+use sheltersim_core::state::social_network::{Relationship, SocialNetworkRow, MAX_RELATIONSHIPS, NAME as NETWORK};
 use sheltersim_core::value::V;
 use sheltersim_core::world::{World, WorldCell};
 
@@ -241,28 +241,101 @@ fn observe_event_refuses_an_id_json_escapes_with_nothing_written() {
     assert_eq!(network_json(&world), before);
 }
 
-/// 100,000 relationships, and a new pair's contact is the rule's ValueError, with nothing written.
+/// `count` relationships of pairs no event of a Run names, in place of the row's own.
+fn fill(row: &mut SocialNetworkRow, count: usize) {
+    for index in 0..count {
+        let mut record = Relationship::empty();
+        record.contact_count = 1;
+        record.trust = Some(0.5);
+        record.last_contact_minute = Some(3);
+        row.relationships.map.insert(Arc::from(format!("[\"p{index}\",\"q\"]")), record);
+    }
+}
+
+/// With 100,000 relationships, a pair without a record gets none, and the event is still counted;
+/// a pair that has its record is written as before. Nothing stops (#655): `body_state_v1` keeps
+/// its relationships under the same bound the same way.
 #[test]
-fn at_the_bound_the_rule_says_so() {
-    assert_eq!(BOUND_REACHED, "social_network_v1 reached the configured relationship bound");
+fn at_the_bound_a_new_pair_gets_no_record_and_a_known_pair_is_written() {
     let world = world("finished");
-    let ids = people(&world, 2);
+    let ids = people(&world, 3);
+    let key = |recipient: usize, source: usize| format!("[\"{}\",\"{}\"]", ids[recipient], ids[source]);
     {
         let mut row = world.row_mut::<SocialNetworkRow>(NETWORK).unwrap();
-        let map = &mut row.relationships.map;
-        map.clear();
-        for index in 0..100_000 {
-            let mut record = Relationship::empty();
-            record.contact_count = 1;
-            record.trust = Some(0.5);
-            record.last_contact_minute = Some(3);
-            map.insert(Arc::from(format!("[\"p{index}\",\"q\"]")), record);
-        }
+        row.relationships.map.clear();
+        fill(&mut row, MAX_RELATIONSHIPS - 1);
+        row.relationships.map.insert(Arc::from(key(0, 1)), Relationship::empty());
     }
-    let before = network_json(&world);
-    let payload = map(&[("recipient_agent_id", text(&ids[0])), ("sender_agent_id", text(&ids[1]))]);
-    assert_eq!(observe(&world, "information_contact_update", &payload, minute(&world)), Err(Error::value_error(BOUND_REACHED)));
-    assert_eq!(network_json(&world), before);
+    let counts = |world: &World| {
+        let row = world.row::<SocialNetworkRow>(NETWORK).unwrap();
+        (row.relationships.map.len(), row.interaction_count, row.information_transfer_count)
+    };
+    let (_, interactions, transfers) = counts(&world);
+    let contact = |recipient: usize, sender: usize| {
+        map(&[("recipient_agent_id", text(&ids[recipient])), ("sender_agent_id", text(&ids[sender])), ("message_id", text("m1"))])
+    };
+    // A contact of a new pair: no record, no transfer, one interaction more.
+    let before = network_value(&world);
+    assert_eq!(observe(&world, "information_contact_update", &contact(1, 2), minute(&world)), Ok(()));
+    assert_eq!(counts(&world), (MAX_RELATIONSHIPS, interactions + 1, transfers));
+    let V::Map(mut expected) = before else { panic!("the namespace is a map") };
+    expected.insert(Arc::from("interaction_count"), V::Int(interactions + 1));
+    assert!(network_value(&world) == V::Map(expected), "a new pair's contact changed more than the count");
+    // A contact of the pair with a record is written whole.
+    assert_eq!(observe(&world, "information_contact_update", &contact(0, 1), minute(&world)), Ok(()));
+    assert_eq!(counts(&world), (MAX_RELATIONSHIPS, interactions + 2, transfers + 1));
+    {
+        let row = world.row::<SocialNetworkRow>(NETWORK).unwrap();
+        let record = &row.relationships.map[key(0, 1).as_str()];
+        assert_eq!((record.contact_count, record.conversation_count, record.shared_message_ids.len()), (1, 1, 1));
+    }
+    // An interaction of that pair writes the direction that has its record and not the other.
+    assert_eq!(observe(&world, "social_interaction", &interaction("cooperation", &ids[0], &ids[1]), minute(&world)), Ok(()));
+    assert_eq!(counts(&world), (MAX_RELATIONSHIPS, interactions + 3, transfers + 1));
+    let row = world.row::<SocialNetworkRow>(NETWORK).unwrap();
+    assert_eq!(row.relationships.map[key(0, 1).as_str()].cooperation_count, 1);
+    assert!(!row.relationships.map.contains_key(key(1, 0).as_str()));
+    // One relationship fewer, and the other direction gets its record.
+    drop(row);
+    world.row_mut::<SocialNetworkRow>(NETWORK).unwrap().relationships.map.shift_remove("[\"p0\",\"q\"]");
+    assert_eq!(observe(&world, "social_interaction", &interaction("cooperation", &ids[0], &ids[1]), minute(&world)), Ok(()));
+    let row = world.row::<SocialNetworkRow>(NETWORK).unwrap();
+    assert_eq!((row.relationships.map.len(), row.relationships.map[key(1, 0).as_str()].cooperation_count), (MAX_RELATIONSHIPS, 1));
+}
+
+/// A Run whose relationships are at the bound goes on to its end (#655): its contacts, which both
+/// the dispatcher (`observe_event`) and the social propagation step (`observed_contacts`) record,
+/// are of new pairs, and no tick stops for them. The relationships stay the 100,000, and the Run's
+/// interactions are counted.
+#[test]
+fn a_run_goes_on_with_the_relationships_at_the_bound() {
+    use sheltersim_core::plain::PlainRun;
+
+    let relationships = |run: &PlainRun| {
+        run.loaded
+            .cell
+            .with(|world| {
+                let row = world.row::<SocialNetworkRow>(NETWORK).unwrap();
+                (row.relationships.map.len(), row.interaction_count)
+            })
+            .unwrap()
+    };
+    // Left alone, the Run records relationships of new pairs.
+    let mut alone = PlainRun::of_entry(&load::entry("rumor_texts", "rumor")).unwrap();
+    let (known, interactions) = relationships(&alone);
+    let ticks = (alone.duration().unwrap() - alone.minute().unwrap()) as u64;
+    assert_eq!(alone.advance(ticks).unwrap(), ticks);
+    let (recorded, observed) = relationships(&alone);
+    assert!(recorded > known && observed > interactions, "{known} -> {recorded} relationships, {interactions} -> {observed} interactions");
+    // At the bound it runs to the same end.
+    let mut run = PlainRun::of_entry(&load::entry("rumor_texts", "rumor")).unwrap();
+    run.loaded.cell.with(|world| fill(&mut world.row_mut::<SocialNetworkRow>(NETWORK).unwrap(), MAX_RELATIONSHIPS - known)).unwrap();
+    assert_eq!(relationships(&run).0, MAX_RELATIONSHIPS);
+    match run.advance(ticks) {
+        Ok(advanced) => assert_eq!(advanced, ticks),
+        Err(stopped) => panic!("stopped at minute {}: {:?} {:?}", stopped.minute, stopped.at, stopped.error),
+    }
+    assert_eq!(relationships(&run), (MAX_RELATIONSHIPS, observed));
 }
 
 // ---- The state context of a social event ------------------------------------------------------

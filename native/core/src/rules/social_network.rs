@@ -1,7 +1,9 @@
 //! What an applied event records in `social_network_v1`
-//! (docs/rust-port/lanes/m3-social-network.md). `observe_event` skips what it does not record and
-//! gives a ValueError at the bound (`BOUND_REACHED`). Unsupported is left for what no applied event
-//! holds: an ID with a character JSON escapes, a namespace without its row, a count past i64.
+//! (docs/rust-port/lanes/m3-social-network.md). `observe_event` skips what it does not record.
+//! At the bound (`MAX_RELATIONSHIPS`) a pair without a record gets none, as in `body_state_v1`
+//! (`rules/body_state.rs`): the pairs recorded so far are written on, the interaction is counted,
+//! and the Run goes on. Unsupported is left for what no applied event holds: an ID with a
+//! character JSON escapes, a namespace without its row, a count past i64.
 //!
 //! `observe_event` reads the event's row and `body_state_v1` first, which may give Unsupported, and
 //! only then writes the row of `social_network_v1`, where nothing can refuse any more.
@@ -28,9 +30,6 @@ const PARTICIPANT_RELIEF_SHARE: f64 = 0.5;
 const ACTOR_RELIEF_SHARE: f64 = 0.25;
 /// `body_state_v1.config.get("social_action_affect_transfer", 0.02)`.
 const DEFAULT_TRANSFER: f64 = 0.02;
-
-/// The text of the bound, a `ValueError`.
-pub const BOUND_REACHED: &str = "social_network_v1 reached the configured relationship bound";
 
 /// The event types the rule records; any other changes nothing.
 pub fn observes_event(event_type: &str) -> bool {
@@ -132,27 +131,19 @@ impl NetworkWrite {
         Ok(())
     }
 
+    /// The writes. At the bound, a pair without a record gets none and the rest is written: the
+    /// records of the pairs that have one, and the interactions' count.
     fn apply(&self, world: &World) -> Result<()> {
-        // Says Unsupported for a namespace without its row. The ValueError at the bound comes before
-        // anything is written, so none of the records is written.
-        {
-            let row = world.row::<SocialNetworkRow>(NAME)?;
-            let relationships = &row.relationships.map;
-            let mut created: Vec<&str> = Vec::new();
-            for write in &self.records {
-                if !relationships.contains_key(write.key.as_str()) && !created.contains(&write.key.as_str()) {
-                    if relationships.len() + created.len() >= MAX_RELATIONSHIPS {
-                        return Err(Error::value_error(BOUND_REACHED));
-                    }
-                    created.push(write.key.as_str());
-                }
-            }
-            self.check_counts(&row)?;
-        }
+        // Says Unsupported for a namespace without its row, or for a count, before anything is
+        // written.
+        self.check_counts(&*world.row::<SocialNetworkRow>(NAME)?)?;
         let mut row = world.row_mut::<SocialNetworkRow>(NAME)?;
         let mut transfers = 0;
         for write in &self.records {
             if !row.relationships.map.contains_key(write.key.as_str()) {
+                if row.relationships.map.len() >= MAX_RELATIONSHIPS {
+                    continue;
+                }
                 row.relationships.map.insert(Arc::from(write.key.as_str()), Relationship::empty());
             }
             transfers += write_record(&mut row, write, self.cooperation)?;
@@ -215,8 +206,8 @@ fn body_of(world: &World) -> Result<Option<crate::cell::ShardRef<'_, BodyRow>>> 
 pub struct ObservedContacts(NetworkWrite);
 
 impl ObservedContacts {
-    /// The writes: a ValueError at the bound, and Unsupported only if the row changed since the
-    /// check.
+    /// The writes, without a record for a new pair at the bound: Unsupported only if the row
+    /// changed since the check.
     pub fn apply(&self, world: &World) -> Result<()> {
         self.0.apply(world)
     }
@@ -224,8 +215,8 @@ impl ObservedContacts {
 
 /// An observed contact of each (recipient, source), for the social propagation step, checked
 /// before the step writes its own namespace: Unsupported for a pair of one person or with an ID
-/// JSON escapes, for a namespace without its row, and for a count past what is safe. The bound is a
-/// ValueError, which `apply` raises after the step's own writes.
+/// JSON escapes, for a namespace without its row, and for a count past what is safe. The bound
+/// refuses nothing: `apply` leaves a new pair without a record there.
 pub fn observed_contacts(world: &World, pairs: &[(&str, &str)], minute: i64) -> Result<ObservedContacts> {
     let mut records = Vec::with_capacity(pairs.len());
     for (recipient, source) in pairs {

@@ -34,6 +34,7 @@ Rust が `social_network_v1` を型付きの行で持ち、書き手を一緒に
 - **キーの確認：** `json.dumps` がエスケープする文字を含むキーは `false` にして、Python が判定します。ID を作る側も同じで、kernel はそういう ID を断ります。Python の `_text_pair_key` と Rust の `write_json_string` はエスケープが違う（`ensure_ascii`）からです。
 - **体の状態とイベントは Python のオブジェクトのまま読みます。** `as_readable_dict` を使うので、`body_state_v1` が行になっても木は同じように読めます。
 - **`observe_event` は読みを先に済ませ、そのあと書きます。** 型の違う値、自分自身との接触、上限の近くは、何も書かずに `Unsupported` です。
+  - 関係の上限（`MAX_RELATIONSHIPS`）は、その後 #655 で扱いを変えました。上限では新しい組の記録を作らず、記録のある組の書き込みと `interaction_count` の加算は続けます。社会の伝播の更新フェーズ（`observed_contacts`）も同じです。以前は `ValueError`（`social_network_v1 reached the configured relationship bound`）で tick が止まり、1,000 人の生成 Scenario が 5 日分を最後まで計算できませんでした。`body_state_v1` の関係の上限（`rules/body_state.rs` の `record_relationship`）と同じ扱いです。
 
 ## やめた確認
 

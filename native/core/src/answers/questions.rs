@@ -22,7 +22,7 @@ use super::records::RunFiles;
 use super::{code_points, js_integer, list, sha256_hex, string, Answer, Failure, Obj, Refusal};
 use crate::error::Error;
 use crate::history::KpiTable;
-use crate::interpret::question_text;
+use crate::interpret::question_text_keeping;
 use crate::llm::{Task, RESULT_QUESTION};
 
 const MAX_QUESTION: usize = 2000;
@@ -44,6 +44,45 @@ fn truthy(value: Option<&Value>) -> bool {
         Some(Value::Object(object)) => !object.is_empty(),
         Some(Value::Bool(true)) => true,
     }
+}
+
+/// What the redactions put in a question: the sanitizing's, `question_text`'s and `hide_ids`'s.
+const MARKS: [&str; 4] = ["[redacted-email]", "[redacted-phone]", "[selected entity]", "[selected project]"];
+
+/// `text` with each of `ids` (an id and the mark put for it) hidden where it stands as a word of
+/// its own, as `names_field` reads a field (`(?<![A-Za-z0-9_])id(?![A-Za-z0-9_])`), a longer id
+/// before a shorter one; a mark already put is left whole (#595). Replacing an id wherever its
+/// letters stood broke the words that hold them: the branch "main" in "remaining" and
+/// `water_ml_remaining`, the run "r" in "[redacted-email]".
+fn hide_ids(text: &str, ids: &[(&str, &str)]) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut ids: Vec<(&str, &str)> = ids.iter().copied().filter(|(id, _)| !id.is_empty()).collect();
+    ids.sort_by_key(|(id, _)| std::cmp::Reverse(id.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut before: Option<char> = None;
+    while let Some(next) = rest.chars().next() {
+        if let Some(mark) = MARKS.iter().find(|mark| rest.starts_with(**mark)) {
+            out.push_str(mark);
+            rest = &rest[mark.len()..];
+            before = Some(']');
+            continue;
+        }
+        let found = ids.iter().find(|(id, _)| !before.is_some_and(word) && rest.strip_prefix(id).is_some_and(|after| !after.chars().next().is_some_and(word)));
+        match found {
+            Some((id, mark)) => {
+                out.push_str(mark);
+                rest = &rest[id.len()..];
+                before = id.chars().next_back();
+            }
+            None => {
+                out.push(next);
+                rest = &rest[next.len_utf8()..];
+                before = Some(next);
+            }
+        }
+    }
+    out
 }
 
 /// A question the server takes (step 1 of its answer).
@@ -95,14 +134,13 @@ impl QuestionPlan {
             Some(Value::String(id)) if code_points(id) <= 128 => Some(id.clone()),
             _ => return Err(invalid()),
         };
-        let mut stored = question_text(&question)?;
+        // What the evidence itself names is no entity's name: an alias and a field stay (#652, #653).
+        let stored = question_text_keeping(&question, |found| crate::interpret::is_alias(found) || label_of(found).is_some())?;
         let demo_text = demo.and_then(Value::as_str);
-        for private in [Some(run_id), demo_text, Some(branch_id), agent_id.as_deref()].into_iter().flatten() {
-            if !private.is_empty() {
-                stored = stored.replace(private, "[selected entity]");
-            }
-        }
-        stored = stored.replace(project_id, "[selected project]");
+        let mut private: Vec<(&str, &str)> =
+            [Some(run_id), demo_text, Some(branch_id), agent_id.as_deref()].into_iter().flatten().map(|id| (id, "[selected entity]")).collect();
+        private.push((project_id, "[selected project]"));
+        let stored = hide_ids(&stored, &private);
         Ok(QuestionPlan {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),

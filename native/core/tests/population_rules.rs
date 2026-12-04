@@ -61,6 +61,8 @@ const RECORDED: &[(&str, &[&str])] = &[
     ("test_a_broken_presence_ledger_stops_the_kernels_before_a_write", &["8d05be79883df930"]),
     ("test_a_departure_of_initial_people_keeps_their_history_and_withdraws_their_events", &["66f97af9265b53d7"]),
     ("test_a_departure_of_someone_busy_waits_as_the_rule_says", &["98f7276d7f198f4a"]),
+    // The same arrival as the broken states'.
+    ("test_a_dynamic_context_may_need_every_support_kind", &["b11eeb61291f9da4"]),
     ("test_a_full_lifecycle_history_drops_its_oldest_as_the_rule_does", &["1edd68902f5ee8c6"]),
     ("test_a_full_presence_history_drops_its_oldest_as_the_rule_does", &["7d7da063297bfc6b"]),
     ("test_a_person_leaves_and_returns_with_the_same_state", &["2fa9ff282291d89f", "3d5bcc6d4658ed49"]),
@@ -1415,6 +1417,31 @@ fn a_broken_population_state_raises_the_rule_s_text() {
             Some(expected) => assert_eq!(value_error(case.validate_dynamics()), expected),
         }
     }
+}
+
+#[test]
+fn a_dynamic_context_may_need_every_support_kind() {
+    // `PersonContext` holds the nine kinds of `SupportKind` at once, and so does the check of a
+    // dynamic context (#713).
+    let mut case = case("generated", "test_a_dynamic_context_may_need_every_support_kind");
+    let zone = case.zone();
+    case.set_capacity(&zone, Some(case.occupancy(&zone)));
+    case.arrive(2, 2, Alternates::NotGiven);
+    case.state(DYNAMICS, |state| {
+        let kinds = V::List(population::SUPPORT_KINDS.iter().map(|kind| V::Str(text(kind))).collect());
+        // The pending arrival's care needs are its saved context's.
+        let V::Map(contexts) = field(state, "profile_context") else { panic!() };
+        let (person, V::Map(context)) = contexts.iter_mut().next().unwrap() else { panic!() };
+        let person = person.clone();
+        context.insert(text("care_support_needs"), kinds.clone());
+        for pending in list(field(state, "pending_arrivals")).iter_mut() {
+            let V::Map(pending) = pending else { panic!() };
+            if matches!(pending.get("profile"), Some(V::Map(profile)) if profile.get("id") == Some(&V::Str(person.clone()))) {
+                pending.insert(text("care_support_needs"), kinds.clone());
+            }
+        }
+    });
+    case.validate_dynamics().unwrap();
 }
 
 #[test]

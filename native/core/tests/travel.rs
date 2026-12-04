@@ -682,3 +682,39 @@ fn a_person_whose_route_closed_stops_and_is_blocked_with_no_other_route() {
     assert!(matches!(second, Second::Done(ref taken) if taken.is_empty()));
     assert_eq!((metric(&world, "movement_replan_blocked_count"), metric(&world, "movement_replan_count")), (Some(1.0), Some(1.0)));
 }
+
+/// A `facility_queues` config the core's own check of the config (`config::queues`, and the
+/// Scenario author's `check_facility_queue_config`) accepts is one the choice of a facility reads
+/// too: `schema_version` is optional there (its default is 1), and a negative capacity is refused
+/// there under either queue model. Before, the choice refused these at the first trip to a toilet
+/// ("the queue config has no schema", "a negative queue capacity"), and the Run failed at minute 0
+/// (#742).
+#[test]
+fn a_queue_config_the_config_check_accepts_is_one_the_choice_of_a_facility_reads() {
+    use sheltersim_core::config::queues::QueueConfig;
+    let select = |world: &World| {
+        let graph = graph(world, RouteCapacities::default());
+        let (geo, section) = (no_plan(), movement(&V::Map(IndexMap::new())));
+        let routing = Routing { graph: &graph, geo: Some(&geo), movement: &section, staff: &Held::Absent };
+        let knows: Kept<bool> = Ok(Arc::new(false));
+        let mut waits = Vec::new();
+        travel::select(world, &routing, &knows, "a1", None, &mut waits)
+    };
+    let configs = [
+        map(vec![("facility_queues", map(vec![]))]),
+        map(vec![("facility_queues", map(vec![("retry_delay_minutes", V::Int(10))]))]),
+        map(vec![("facility_queues", map(vec![("queue_capacity_by_facility", map(vec![]))]))]),
+        map(vec![("facility_queues", map(vec![("queue_capacity_by_facility", map(vec![("f1", V::Int(0))]))]))]),
+        map(vec![("facility_queues", map(vec![("schema_version", V::Int(1)), ("queue_capacity_by_facility", map(vec![("f1", V::Int(-1))]))]))]),
+    ];
+    let mut disagreements = Vec::new();
+    for config in configs {
+        let parsed = QueueConfig::parse(&config).unwrap();
+        let accepted = parsed.need_weighted.is_ok() || parsed.strict.is_ok();
+        let chosen = select(&world_with(config.clone()));
+        if accepted && chosen.is_err() {
+            disagreements.push(format!("{config:?}: config accepted, select -> {:?}", chosen.err()));
+        }
+    }
+    assert!(disagreements.is_empty(), "{disagreements:#?}");
+}

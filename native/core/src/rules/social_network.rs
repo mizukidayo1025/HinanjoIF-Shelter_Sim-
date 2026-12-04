@@ -68,8 +68,7 @@ fn transfer_of(config: &V) -> Result<f64> {
     match config {
         V::Map(map) => match map.get("social_action_affect_transfer") {
             None => Ok(DEFAULT_TRANSFER),
-            Some(V::Float(value)) => Ok(*value),
-            Some(_) => Err(Error::unsupported("a value is not a float")),
+            Some(value) => kit::config_number(value).ok_or_else(|| Error::unsupported("a value is not a float")),
         },
         _ => Err(Error::unsupported("a part of the body state is not a plain dict")),
     }

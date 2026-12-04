@@ -361,7 +361,8 @@ fn append_applied(world: &mut World, inputs: &Inputs, transition: Transition) ->
 // ---- A staff member's support ends ------------------------------------------------------------------
 
 fn config_float(config: &V, by_agent: &str, name: &str, agent_id: &str) -> Result<f64> {
-    // `float(config.get(by_agent, {}).get(agent, config.get(name, 0.0)))`, of floats.
+    // `float(config.get(by_agent, {}).get(agent, config.get(name, 0.0)))`, of floats and of the
+    // ints a float holds exactly.
     let V::Map(config) = config else {
         return Err(Error::unsupported("the config is not a document"));
     };
@@ -372,8 +373,7 @@ fn config_float(config: &V, by_agent: &str, name: &str, agent_id: &str) -> Resul
     };
     match value.or_else(|| config.get(name)) {
         None => Ok(0.0),
-        Some(V::Float(value)) => Ok(*value),
-        Some(_) => Err(Error::unsupported("a relief that is not a float")),
+        Some(value) => kit::config_number(value).ok_or_else(|| Error::unsupported("a relief that is not a float")),
     }
 }
 

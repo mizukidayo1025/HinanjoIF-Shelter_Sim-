@@ -543,6 +543,58 @@ fn an_outage_sets_the_dependent_facilities_to_zero() {
         .unwrap();
 }
 
+/// An equipment failure of a toilet whose 2 units are both in use: it does not fail, it takes its
+/// unit at its minute, and the 2 people being served stay to finish (#188;
+/// docs/infrastructure-events.md, #682).
+#[test]
+fn an_equipment_failure_of_a_facility_in_use_takes_its_units_and_its_users_finish() {
+    let mut initial = infrastructure_state();
+    let V::Map(fields) = &mut initial else { unreachable!() };
+    fields.insert(
+        text("outages"),
+        map(vec![(
+            "f1",
+            map(vec![
+                ("event_type", s("equipment_failure")),
+                ("target_id", s("toilet_1")),
+                ("start_event_id", s("toilet-down")),
+                ("restore_event_id", V::Null),
+                ("affected_facility_ids", V::List(vec![s("toilet_1")])),
+                ("units_out", V::Int(1)),
+                ("until_minute", V::Int(50)),
+                ("active", V::Bool(false)),
+            ]),
+        )]),
+    );
+    let mut built = world(vec![(handlers::INFRASTRUCTURE, initial)]);
+    built.entities.get_mut().facilities.get_mut("toilet_1").unwrap().active_agent_ids = vec![text("a1"), text("a2")];
+    let world = Shard::new(built);
+    let (held, absent) = (Held::Held, Held::Absent);
+    let inputs = InfraIn { infrastructure: &held, operational: &absent, program: &absent };
+    let down = event(
+        "toilet-down",
+        1,
+        10,
+        "equipment_failure",
+        vec![("outage_id", s("f1")), ("facility_id", s("toilet_1")), ("units_out", V::Int(1)), ("until_minute", V::Int(50))],
+    );
+    let mut host = Writing::default();
+    let mut taken = Vec::new();
+    handlers::infrastructure(&world, &mut host, &inputs, &down, Infra::StartOutage, &mut taken).unwrap();
+    world
+        .with(|world| {
+            let rows = world.rows().unwrap();
+            let toilet = rows.facilities.get("toilet_1").unwrap();
+            assert_eq!((toilet.working_units, toilet.active_agent_ids.clone()), (1, vec![text("a1"), text("a2")]));
+            drop(rows);
+            let V::Map(state) = state(world, handlers::INFRASTRUCTURE) else { panic!() };
+            let V::Map(outages) = &state["outages"] else { panic!() };
+            let V::Map(record) = &outages["f1"] else { panic!() };
+            assert_eq!(record["active"], V::Bool(true));
+        })
+        .unwrap();
+}
+
 // ---- Population primitives ----------------------------------------------------------------------------
 
 #[test]

@@ -9,6 +9,9 @@
 // empty store: every route's answer is the same text, and each branch reads back to the digests it
 // was computed to (and the fixture's). Bundles that are cut, changed, of another version, or
 // whose records or stored Runs do not hold together are refused with an error, and leave nothing.
+// A Project whose branches are not computed to their end (a Run not computed yet, a branch paused
+// at a target, one interrupted with a line cut short after its head) is carried too, each branch
+// at its record's head (#635).
 
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -25,6 +28,7 @@ const require = createRequire(import.meta.url);
 const wasm = require(join(resolve(pkg), "sheltersim_wasm.js"));
 const here = dirname(fileURLToPath(import.meta.url));
 const store = await import(join(here, "..", "js", "project_store.mjs"));
+const { COMPUTE_RUN, makeComputeRun } = await import(join(here, "compute_run.mjs"));
 const raw = readFileSync(join(here, "..", "..", "core", "tests", "data", "tick_core.json"));
 const fixture = JSON.parse(raw.toString("utf8"));
 const [mainWorld, childWorld] = Object.keys(fixture.worlds);
@@ -223,4 +227,80 @@ const carried = store.memoryTree();
 await store.importProject({ wasm, tree: carried, bundle: extra });
 assert.deepEqual(carried.files.get("p1/runs/r1/branches/main/later.bin").bytes.slice(0, 3), Uint8Array.of(1, 2, 3));
 
-console.log(`a Project of ${made.main.record.computed_until} + ${made.child.record.computed_until} minutes: bundle ${(bytes.length / 1024).toFixed(1)} KiB, imported with the same answers and digests; bad bundles refused`);
+// A Project whose branches are not computed to their end is carried by its bundle (#635): a
+// branch's head is any line a head may be, the "export" line (minute 0), a "saved" line or the
+// "end" line. Each state is exported and imported into an empty store, where the records and the
+// Run's answer are the same and the branch reads back to where its record says.
+{
+  const partial = store.memoryTree();
+  await store.importProject({ wasm, tree: partial, bundle: bytes });
+  const branchFile = (name) => ["p1", "runs", COMPUTE_RUN, "branches", "main", name];
+  async function carried(state, { complete = false, torn = false } = {}) {
+    const record = await store.branchRecord(partial, "p1", COMPUTE_RUN, "main");
+    const target = store.memoryTree();
+    const read = await store.importProject({ wasm, tree: target, bundle: await store.exportProject({ tree: partial, projectId: "p1" }) });
+    const branch = read.branches.find((each) => each.run_id === COMPUTE_RUN && each.branch_id === "main");
+    assert.deepEqual([branch.stored, branch.complete, branch.verified, branch.torn], [true, complete, complete, torn], state);
+    assert.deepEqual(await store.branchRecord(target, "p1", COMPUTE_RUN, "main"), record, `${state}: the branch's record`);
+    assert.equal(await store.runResponse(wasm, target, "p1", COMPUTE_RUN), await store.runResponse(wasm, partial, "p1", COMPUTE_RUN), `${state}: the Run's answer`);
+    for (const name of ["journal.jsonl", "data.pack"]) {
+      assert.equal(await store.sha256Hex(await target.read(branchFile(name))), await store.sha256Hex(await partial.read(branchFile(name))), `${state}: ${name}`);
+    }
+    return record;
+  }
+  // Computes the branch on from its head to `target` (the core's `Procedure.goOn`), as
+  // js/compute.mjs does; then `status`.
+  async function goOn(target, status) {
+    const host = store.stepHost(wasm, partial);
+    const procedure = host.call(() => wasm.Procedure.goOn("p1", COMPUTE_RUN, "main", target));
+    try {
+      for (let at = await host.execute(procedure); at !== "done"; at = await host.execute(procedure)) host.call(() => procedure.advance(60));
+    } finally {
+      procedure.free();
+    }
+    await store.stepRecords(partial).setStatus("p1", COMPUTE_RUN, "main", status);
+  }
+  const duration = made.main.record.computed_until;
+
+  // A Run not computed yet: its branch at minute 0, its head the "export" line.
+  assert.equal((await makeComputeRun({ wasm, tree: partial, projectId: "p1" }))?.runId, COMPUTE_RUN);
+  const queued = await carried("a Run not computed yet");
+  assert.deepEqual([queued.computed_until, queued.status], [0, "queued"]);
+
+  // Paused at a target between saved points: its head the "saved" line stored there.
+  await goOn(100, "paused");
+  const paused = await carried("a branch paused at a target");
+  assert.deepEqual([paused.computed_until, paused.status], [100, "paused"]);
+  assert.notEqual(paused.checkpoint_hash, queued.checkpoint_hash);
+
+  // Interrupted (the page closed in the middle): a line cut short follows its head.
+  {
+    const journal = await (await store.branchBackend(partial, "p1", COMPUTE_RUN, "main")).open("journal.jsonl");
+    journal.write(encoder.encode('{"kind":"log_block","offset":1'), journal.size());
+    journal.close();
+    await store.stepRecords(partial).setStatus("p1", COMPUTE_RUN, "main", "interrupted");
+    await carried("a branch interrupted", { torn: true });
+  }
+
+  // A record whose head is no line of the stored Run, or a line of another minute, is refused, as
+  // for a branch computed to its end.
+  {
+    const bundle = await store.readBundle(new Uint8Array(await (await store.exportProject({ tree: partial, projectId: "p1" })).arrayBuffer()));
+    const path = `runs/${COMPUTE_RUN}/branches/main/branch.json`;
+    const record = JSON.parse(new TextDecoder().decode(bundle.entries.get(path)));
+    const withHead = (changed) => store.packBundle({ projectId: "p1", entries: [...new Map(bundle.entries).set(path, encoder.encode(JSON.stringify({ ...record, ...changed })))] });
+    await refused(await withHead({ checkpoint_hash: "a".repeat(64) }), /does not end at its record's head/, "bundle_run_mismatch");
+    await refused(await withHead({ computed_until: record.computed_until + 1 }), /does not end at its record's head/, "bundle_run_mismatch");
+    // The "export" line's hash with the paused branch's minute.
+    await refused(await withHead({ checkpoint_hash: queued.checkpoint_hash }), /does not end at its record's head/, "bundle_run_mismatch");
+    // A branch said to be completed whose head is not its "end" line.
+    await refused(await withHead({ status: "completed" }), /does not end at its record's head/, "bundle_run_mismatch");
+  }
+
+  // Computed on to its end (the line cut short is cut off first): complete, at its "end" line.
+  await goOn(duration, "completed");
+  const completed = await carried("the branch computed to its end", { complete: true });
+  assert.deepEqual([completed.computed_until, completed.status], [duration, "completed"]);
+}
+
+console.log(`a Project of ${made.main.record.computed_until} + ${made.child.record.computed_until} minutes: bundle ${(bytes.length / 1024).toFixed(1)} KiB, imported with the same answers and digests; bad bundles refused; branches not computed to their end carried`);

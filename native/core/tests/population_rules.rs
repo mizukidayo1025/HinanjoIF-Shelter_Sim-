@@ -1116,6 +1116,119 @@ fn an_admission_after_a_relocation_is_the_kernel_s_too() {
     assert_eq!(case.doc()["model_state"][AGENT_DYNAMICS]["agents"][&person]["decision_due_minute"], completion["due_minute"]);
 }
 
+/// A relocation's walk whose edge closes before it arrives is replanned in the tick's update
+/// (`rules::replan`). With no other route the relocation is dropped with the walk: the person stays
+/// where the walk stopped, and the tick's end-of-tick check passes (#639).
+#[test]
+fn a_relocation_with_no_other_route_is_dropped_with_its_walk() {
+    // The same tick with the edge open passes its check, and the relocation goes on.
+    let mut open = case("generated", "a_relocation_with_no_other_route_is_dropped_with_its_walk");
+    let (person, _) = relocated(&mut open);
+    assert_eq!(step(&mut open), "Ok(0)");
+    assert_eq!(validate_lifecycle(&open.loaded, &mut open.host), Ok(()));
+    assert!(open.lifecycle_state()["pending_relocations"].get(&person).is_some());
+    let mut case = case("generated", "a_relocation_with_no_other_route_is_dropped_with_its_walk");
+    let (person, edges) = relocated(&mut case);
+    let from = case.agent(&person, |agent| agent.zone_id.to_string());
+    close(&case, &edges);
+    assert_eq!(step(&mut case), "Ok(0)");
+    assert_eq!(validate_lifecycle(&case.loaded, &mut case.host), Ok(()), "the lifecycle's check after the replan");
+    let doc = case.doc();
+    assert!(doc["model_state"][LIFECYCLE]["pending_relocations"].get(&person).is_none(), "{}", doc["model_state"][LIFECYCLE]);
+    assert!(doc["model_state"][MOVEMENT]["journeys"].get(&person).is_none());
+    assert_eq!(case.agent(&person, |agent| agent.zone_id.to_string()), from);
+}
+
+/// A relocation's walk replanned onto another route (#639): the pending relocation names the new
+/// walk's task and arrival, and the arrival completes the relocation at the destination.
+#[test]
+fn a_relocation_replanned_onto_another_route_arrives() {
+    let mut case = case("generated", "a_relocation_replanned_onto_another_route_arrives");
+    // A second way from the person's zone to the destination: the edge corridor → quiet turned to
+    // leave the person's zone instead, so that the person's zone → quiet → corridor is a route.
+    let from = case.agent(&case.person(), |agent| agent.zone_id.to_string());
+    case.edit(|world| world.rows_mut().unwrap().zone_edges.get_mut("route_corridor_quiet").unwrap().from_zone_id = text(&from));
+    let (person, edges) = relocated(&mut case);
+    let destination = case.first_step("relocate");
+    assert_eq!(destination, "corridor");
+    let old = case.lifecycle_state()["pending_relocations"][&person].clone();
+    close(&case, &edges);
+    assert_eq!(step(&mut case), "Ok(0)");
+    assert_eq!(validate_lifecycle(&case.loaded, &mut case.host), Ok(()), "the lifecycle's check after the replan");
+    let doc = case.doc();
+    let journey = doc["model_state"][MOVEMENT]["journeys"][&person].clone();
+    assert_eq!(journey["purpose"], "presence_relocation", "{journey}");
+    assert_eq!(journey["route_edge_ids"], json!(["route_corridor_quiet", "route_quiet_corridor"]));
+    let relocation = doc["model_state"][LIFECYCLE]["pending_relocations"][&person].clone();
+    assert_ne!(relocation["task_id"], old["task_id"]);
+    assert_eq!(
+        (&relocation["task_id"], &relocation["event_id"], &relocation["due_minute"]),
+        (&journey["task_id"], &journey["event_id"], &journey["due_minute"])
+    );
+    // The zones, the household, the sources and the start stay the relocation's.
+    for key in ["from_zone_id", "to_zone_id", "household_id", "source_ids", "started_minute"] {
+        assert_eq!(relocation[key], old[key], "{key}");
+    }
+    let arrival = journey["due_minute"].as_i64().unwrap();
+    while case.minute() <= arrival {
+        let minute = case.minute();
+        assert_eq!(step(&mut case), format!("Ok({minute})"));
+    }
+    let doc = case.doc();
+    assert!(doc["model_state"][LIFECYCLE]["pending_relocations"].get(&person).is_none(), "{}", doc["model_state"][LIFECYCLE]);
+    assert_eq!(case.agent(&person, |agent| agent.zone_id.to_string()), destination);
+    let last = doc["model_state"][PRESENCE]["history"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&last["action"], &last["from_zone_id"], &last["to_zone_id"]), (&json!("relocated"), &json!(from), &json!(destination)), "{last}");
+}
+
+/// The relocation of `population_rules.json`'s `relocate`, as `Case::command` makes it, at minute 0:
+/// the person and the edges of their walk.
+fn relocated(case: &mut Case) -> (String, Vec<String>) {
+    let person = case.person();
+    let destination = case.first_step("relocate");
+    case.set_capacity(&destination, None);
+    assert_eq!(case.minute(), 0);
+    let command = dumped("relocate");
+    let event = command_event(&command, 0);
+    let (candidate, mut candidate_host) = case.candidate();
+    let receipt = action(&case.loaded, &mut case.host, &candidate, &mut candidate_host, &texts::row(&event), &command).unwrap();
+    assert_eq!(get(&receipt, "action"), &s("relocation_scheduled"));
+    validate_lifecycle(&candidate, &mut candidate_host).unwrap();
+    case.loaded = candidate;
+    case.host = candidate_host;
+    let journey = case.doc()["model_state"][MOVEMENT]["journeys"][&person].clone();
+    assert_eq!(journey["purpose"], "presence_relocation", "{journey}");
+    let relocation = case.lifecycle_state()["pending_relocations"][&person].clone();
+    assert_eq!(relocation["task_id"], journey["task_id"]);
+    assert_eq!(relocation["event_id"], journey["event_id"]);
+    let edges: Vec<String> = journey["route_edge_ids"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_owned()).collect();
+    assert!(!edges.is_empty(), "{journey}");
+    (person, edges)
+}
+
+/// The edges closed, as `set_route_access` with `accessible=false` closes them.
+fn close(case: &Case, edges: &[String]) {
+    case.edit(|world| {
+        let mut rows = world.rows_mut().unwrap();
+        for edge in edges {
+            rows.zone_edges.get_mut(edge.as_str()).unwrap().closed = true;
+        }
+    });
+}
+
+/// The Run's tick at the world's minute with the end-of-tick check of a Run (`plain::PlainRun`):
+/// what the step said.
+fn step(case: &mut Case) -> String {
+    use sheltersim_core::engine::{self, StepError, Stepping};
+    let mut stepping = Stepping::whole();
+    match engine::step(&case.loaded, &mut case.host, &mut stepping) {
+        Ok(minute) => format!("Ok({minute})"),
+        Err(StepError::Complete) => "Complete".to_owned(),
+        Err(StepError::Tick { minute, label, error }) => format!("Tick minute {minute} {label:?}: {error:?}"),
+        Err(StepError::Check { minute, error }) => format!("Check minute {minute}: {error:?}"),
+    }
+}
+
 #[test]
 fn someone_saved_without_their_dynamics_gets_a_new_record() {
     let mut case = case("generated", "test_someone_saved_without_their_dynamics_gets_a_new_record");

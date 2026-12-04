@@ -2321,6 +2321,53 @@ pub fn complete_relocation(world: &World, inputs: &Inputs<'_>, row: &EventRow) -
     kit::writing(admit_returns(world, inputs, row.due_minute))
 }
 
+// ---- A relocation whose walk is planned again (`rules::replan`) ---------------------------------
+
+/// The zone a person's pending relocation left: None for a person with none, and in a world
+/// without the lifecycle state. What a replan reads before it plans a relocation's walk again.
+pub fn relocation_origin(world: &World, lifecycle: &Held, agent_id: &str) -> Result<Option<Arc<str>>> {
+    let Some(state) = value_of(world, KEY, lifecycle)? else {
+        return Ok(None);
+    };
+    let V::Map(parts) = &state.0 else {
+        return Ok(None);
+    };
+    let relocation = match parts.get("pending_relocations") {
+        Some(V::Map(relocations)) => relocations.get(agent_id),
+        _ => None,
+    };
+    match relocation {
+        None => Ok(None),
+        Some(relocation) => text(field(relocation, "from_zone_id")?).map(Some),
+    }
+}
+
+/// The walk a replan made for a relocation: its task, its arrival and the minute it is due.
+pub struct Rewalk {
+    pub task_id: Arc<str>,
+    pub event_id: Arc<str>,
+    pub due_minute: i64,
+}
+
+/// The pending relocation of a person whose walk was planned again (#639). It names the new
+/// walk's task and arrival and is due with it, so the check of the state and the arrival's
+/// completion find them; the zones, the household, the sources and the minute it started stay.
+/// With no new walk the relocation is dropped: the person stays where the old walk stopped, and
+/// nothing completes.
+pub fn follow_replan(world: &World, agent_id: &str, walk: Option<Rewalk>) -> Result<()> {
+    let mut state = lifecycle_mut(world)?;
+    let relocations = dict_mut(part_mut(&mut state.0, "pending_relocations")?)?;
+    let Some(walk) = walk else {
+        relocations.shift_remove(agent_id);
+        return Ok(());
+    };
+    let relocation = dict_mut(relocations.get_mut(agent_id).ok_or_else(|| Error::unsupported("the pending relocation left"))?)?;
+    relocation.insert(Arc::from("task_id"), V::Str(walk.task_id));
+    relocation.insert(Arc::from("event_id"), V::Str(walk.event_id));
+    relocation.insert(Arc::from("due_minute"), V::Int(walk.due_minute));
+    Ok(())
+}
+
 // ---- The check of `population_lifecycle_v1` (`validate::population_lifecycle`) ------------------
 
 /// The first value `json.dumps(value, allow_nan=False, sort_keys=True)` refuses, in its order: the

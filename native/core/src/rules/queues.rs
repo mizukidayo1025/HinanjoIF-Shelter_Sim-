@@ -756,8 +756,10 @@ fn abandon_walk(leaver: Leaver<'_>, points: &Arc<[Pt]>, (minutes, due): (i64, i6
     payload.insert(Arc::from("start_minute"), V::Int(minute));
     let mut provenance = IndexMap::with_capacity(4);
     provenance.insert(Arc::from("source_type"), text("assumption"));
-    provenance.insert(Arc::from("source_id"), text(NEED_WEIGHTED_SOURCE));
-    provenance.insert(Arc::from("policy_version"), text(NEED_WEIGHTED_ID));
+    // The walk is of the model the person left the queue by, as its abandon is (#641).
+    let (_, source, policy, _, _) = person.why.texts();
+    provenance.insert(Arc::from("source_id"), text(source));
+    provenance.insert(Arc::from("policy_version"), text(policy));
     provenance.insert(Arc::from("movement"), text("in_room_return_to_zone_anchor"));
     let Some(event) = EventRow {
         event_id: event_id.clone(),

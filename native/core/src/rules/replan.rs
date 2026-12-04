@@ -30,6 +30,7 @@ use crate::rules::kit::movement::KEY as MOVEMENT;
 use crate::rules::kit::{self, add_metric, log_record, set_agent, Events, Held, Kept};
 use crate::rules::movement;
 use crate::rules::overlay::{self, Beds};
+use crate::rules::population_lifecycle::{self, Rewalk};
 use crate::rules::travel::{self, approach_route, plan_travel, write_travel, Route, Routing, Trip, Walking};
 use crate::run::services::Manager;
 use crate::state::movement::{Journey, MovementRow};
@@ -59,6 +60,9 @@ pub struct Replanning<'a> {
     pub movement: &'a Kept<Movement>,
     /// `controller.staff_service`, for a support's policy version and cooldown.
     pub staff_service: &'a Manager,
+    /// Whether the world holds `population_lifecycle_v1`, whose pending relocation follows the
+    /// walk of a relocation.
+    pub lifecycle: &'a Held,
 }
 
 /// The person's journey, where they have one and are a person of the world: else nothing to replan.
@@ -131,6 +135,7 @@ pub fn second_step(world: &World, replanning: &Replanning<'_>, agent_id: &Arc<st
             Support::Lost { event, minute, taken } => Ok(Second::Continuity { event, minute, taken }),
         },
         "sleep_bed" => step.sleep_bed(agent_id, journey).map(|()| Second::Done(Vec::new())),
+        "presence_relocation" => step.relocation(agent_id, journey).map(|()| Second::Done(Vec::new())),
         _ => step.walk(agent_id, journey).map(|()| Second::Done(Vec::new())),
     }
 }
@@ -248,6 +253,35 @@ impl Step<'_, '_> {
             }
             None => add_metric(world, BLOCKED)?,
         }
+        Ok(add_metric(world, REPLAN)?)
+    }
+
+    /// A relocation's walk (`population_lifecycle::write_relocation`): the walk again to the zone
+    /// the person moves to, and the pending relocation follows it (#639). It names the new walk's
+    /// task and arrival; with no walk from here (no route, or none that can be scheduled) it is
+    /// dropped, as a sleeper's bed is let go, and the person stays where the stop left them.
+    fn relocation(&self, agent_id: &Arc<str>, journey: &Journey) -> WriteResult<()> {
+        let world = self.world;
+        // A walk no pending relocation names is any other walk.
+        let Some(origin) = population_lifecycle::relocation_origin(world, self.replanning.lifecycle, agent_id)? else {
+            return self.walk(agent_id, journey);
+        };
+        let zone = self.zone_of(agent_id)?;
+        let route = travel::route(world, &self.replanning.routing, &zone, &journey.destination_zone_id, agent_id)?.filter(|route| !route.edge_ids.is_empty());
+        let mut walk = None;
+        match route {
+            Some(route) => {
+                let events = Events::of(world)?;
+                if let Some(trip) = self.travel(&events, agent_id, route, Vec::new(), journey)? {
+                    // The arrival names the zone the relocation left, which its completion reads.
+                    let trip = trip.from_origin(&origin);
+                    walk = Some(Rewalk { task_id: trip.task_id().clone(), event_id: trip.event().event_id.clone(), due_minute: trip.event().due_minute });
+                    write_travel(world, &events, trip)?;
+                }
+            }
+            None => add_metric(world, BLOCKED)?,
+        }
+        population_lifecycle::follow_replan(world, agent_id, walk)?;
         Ok(add_metric(world, REPLAN)?)
     }
 

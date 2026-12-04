@@ -22,9 +22,9 @@ Scenario JSONとProject・Run・Branchの記録はJSONを使います。保存�
 完全なcommand一覧は sheltersim --help で確認できます。
 
 - prepare: Scenarioを検証し、previewを作成します。--freezeはpreview hashと結び付いた承認記録を作ります。
-- run: 凍結済みScenarioを、Project（`--root`、既定`runs/.projects`。`--project-id`）のRun（`--run-id`）として、画面と同じ道で最後まで計算します（`POST {project}/runs`と`resume`。保存したRunの形v7、#450）。Projectがなければ作り、同じ内容のScenarioの版があればそれを使います。--offlineはProviderを呼ばないofflineの実験にします。出力はBranch `main`の記録、LLMの状態、心理モデルです。
+- run: 凍結済みScenarioを、Project（`--root`、既定`runs/.projects`。`--project-id`）のRun（`--run-id`）として、画面と同じ道で最後まで計算します（`POST {project}/runs`と`resume`。保存したRunの形v7、#450）。Projectがなければ作り、同じ内容のScenarioの版があればそれを使います。--offlineはProviderを呼ばないofflineの実験にします。同じrun-idのRunが別のLLMのmode（`runs/{run}/llm.json`）で作られていれば、--offlineは計算を始めずに断ります（Runのmodeは作ったときに決まり、変えられないため、#738）。出力はBranch `main`の記録、LLMの状態、心理モデルです。
 - inspect: Runを画面と同じ答えで読みます。--record（Runの記録とBranch）、--evidence（モデル・出典・仮定）、--kpis（Branchの指標の時系列の1ページ。--start、--end、--step、--limit、--cursor）、--conversations（質問の記録）のどれか1つです。行動・判断の履歴、人ごとの履歴、原因のたどりは、#368の決定（履歴はkpisとconversationsだけ）でなくしました。
-- compare: ProjectのBranch（`RUN`か`RUN/BRANCH`）を、指標の記録（`kind=kpis`の答え）で比べます。--baselineと--candidateはseedで組にし、同じ人のRunに限ります。組ごとに、指標が最初に違う分と、共通の最後の分の値と差を、組全体で各指標の差の要約（平均、標本標準偏差、近似95%区間）を出します。--metricで指標を絞り、--outputでJSONを書きます。
+- compare: ProjectのBranch（`RUN`か`RUN/BRANCH`）を、指標の記録（`kind=kpis`の答え）で比べます。--baselineと--candidateはseedで組にし、同じ人のRunに限ります。組ごとに、指標が最初に違う分と、共通の最後の分の値と差を、組全体で各指標の差の要約（平均、標本標準偏差、近似95%区間）を出します。比べる指標は、すべての組の行にあるものです（資源の台帳のないRunの行には資源の列がありません、#739）。--metricで指標を絞り（どれかの組にない指標は断ります）、--outputでJSONを書きます。
 - review: 計算を終えたBranchのレビュー（画面の`GET …/branches/{branch}/report`と同じ）を出します。--comparisonに`compare`のJSONを渡すと、そのBranchを含む組を一緒に出します。
 - project: Project、Run、Branch、履歴の永続操作を行います。
 - model-catalog: 選択モデル、係数、単位、範囲、source分類を表示します。

@@ -1,4 +1,5 @@
-"""Operational conditions: standard stock and resupply, and entered water outages.
+"""Operational conditions: standard stock and resupply, entered water outages, power
+outages on the dependency graph and overlapping facility outages.
 
 These check the generator itself, so they build drafts directly. The runs are
 checked in tests/integration/test_standard_provisioning.py and
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from types import SimpleNamespace
 
 from support.paths import SOURCE_MANIFEST
 
@@ -16,7 +18,7 @@ from sheltersim.experiments.initial_scenario import (
     InitialScenarioBuilder,
     InitialScenarioRequest,
 )
-from sheltersim.region.conditions import STANDARD_PROVISIONING_SOURCE_ID
+from sheltersim.region.conditions import STANDARD_PROVISIONING_SOURCE_ID, OperationalConditions
 from sheltersim.region.facility import (
     SERVICE_STATION_SOURCE_ID,
     SYNTHETIC_STAFFING_SOURCE_ID,
@@ -169,3 +171,97 @@ def test_provisioning_assumptions_and_sources_are_registered() -> None:
     assert values["drinking_water_ml_per_person_day"] == 3_000
     assert values["stock_days"] == 3
     assert values["supply_start_day_default"] == 4
+
+
+def _infrastructure_request(
+    edges: list[dict[str, str]], component_id: str
+) -> InitialScenarioRequest:
+    return InitialScenarioRequest(
+        municipality="Synthetic municipality",
+        disaster="earthquake",
+        evacuees=12,
+        duration_days=0.5,
+        seed=7,
+        operational_conditions={
+            "infrastructure": {"dependency_edges": edges},
+            "scheduled": [
+                {
+                    "kind": "power_outage",
+                    "component_id": component_id,
+                    "start_minute": 0,
+                    "end_minute": 1,
+                }
+            ],
+        },
+    )
+
+
+_GENERATOR_EDGES = [
+    {"dependent_id": "gen", "dependency_id": "grid"},
+    {"dependent_id": "water_station_main", "dependency_id": "gen"},
+]
+
+
+def test_power_outage_on_a_facility_outside_the_dependency_graph_is_a_blocker() -> None:
+    """A component that is a facility ID but not a graph node is reported, not raised (#723)."""
+    draft = InitialScenarioBuilder().build(_infrastructure_request(_GENERATOR_EDGES, "toilet_01"))
+
+    assert not draft.can_start
+    assert any("toilet_01" in blocker for blocker in draft.approval_blockers)
+    assert not any(event.event_type == "power_outage" for event in draft.scenario.scheduled_events)
+
+
+def test_power_outage_on_a_graph_component_reaches_its_facilities() -> None:
+    draft = InitialScenarioBuilder().build(_infrastructure_request(_GENERATOR_EDGES, "grid"))
+
+    assert draft.can_start and not draft.approval_blockers
+    assert [event.payload["component_id"] for event in draft.scenario.scheduled_events] == ["grid"]
+
+
+def test_dependency_that_leads_to_no_facility_is_a_blocker() -> None:
+    """An infrastructure dependent that is neither a facility nor a dependency is reported
+    (#723)."""
+    edges = [*_GENERATOR_EDGES, {"dependent_id": "pump", "dependency_id": "grid"}]
+
+    draft = InitialScenarioBuilder().build(_infrastructure_request(edges, "grid"))
+
+    assert not draft.can_start
+    assert any("pump" in blocker for blocker in draft.approval_blockers)
+
+
+def _compile_facility_outages(windows: list[tuple[int, int, int]]) -> tuple[str, ...]:
+    conditions = OperationalConditions(
+        scheduled=tuple(
+            {
+                "kind": "facility_outage",
+                "facility_id": "gen_set",
+                "start_minute": start,
+                "end_minute": end,
+                "units_out": units,
+            }
+            for start, end, units in windows
+        )
+    )
+    facility = SimpleNamespace(id="gen_set", capacity=4, working_units=4)
+    _, _, _, blockers = conditions.compile(
+        duration_minutes=720, zone_ids=set(), facilities=(facility,), staff=()
+    )
+    return blockers
+
+
+def test_facility_outage_overlap_counts_only_units_out_at_the_same_time() -> None:
+    """A=[0,100) 2 units and B=[200,300) 2 units never overlap each other, so with
+    C=[50,250) 1 unit at most 3 of the 4 working units are out at once. The result
+    must not depend on the input order (#724)."""
+    a, b, c = (0, 100, 2), (200, 300, 2), (50, 250, 1)
+
+    assert _compile_facility_outages([c, a, b]) == ()
+    assert _compile_facility_outages([a, b, c]) == ()
+
+
+def test_facility_outages_out_at_the_same_time_beyond_the_working_units_are_a_blocker() -> None:
+    blocker = "設備停止条件が重なり、施設 'gen_set' の稼働可能数を超えます。"
+    # [50,100) has A, B and C out: 2 + 1 + 2 > 4.
+    assert _compile_facility_outages([(0, 100, 2), (50, 150, 2), (40, 250, 1)]) == (blocker,)
+    # Back to back windows never overlap.
+    assert _compile_facility_outages([(0, 100, 4), (100, 200, 4)]) == ()

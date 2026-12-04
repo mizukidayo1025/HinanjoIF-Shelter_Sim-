@@ -278,19 +278,19 @@
    "expected": {
     "candidate": [
      "StateInvariantError",
-     "invalid WorldState document: unhashable type: 'TrackedList'"
+     "unsupported or incorrectly versioned model suite"
     ],
     "extensions": [
-     "TypeError",
-     "unhashable type: 'TrackedList'"
+     "ValueError",
+     "unsupported or incorrectly versioned model suite"
     ],
     "validate": [
-     "TypeError",
-     "unhashable type: 'TrackedList'"
+     "StateInvariantError",
+     "unsupported or incorrectly versioned model suite"
     ],
     "validate_tick": [
-     "TypeError",
-     "unhashable type: 'TrackedList'"
+     "StateInvariantError",
+     "unsupported or incorrectly versioned model suite"
     ]
    },
    "name": "registry_suite_list",
@@ -300,19 +300,19 @@
    "expected": {
     "candidate": [
      "StateInvariantError",
-     "invalid WorldState document: unhashable type: 'TrackedDict'"
+     "unsupported or incorrectly versioned model suite"
     ],
     "extensions": [
-     "TypeError",
-     "unhashable type: 'TrackedDict'"
+     "ValueError",
+     "unsupported or incorrectly versioned model suite"
     ],
     "validate": [
-     "TypeError",
-     "unhashable type: 'TrackedDict'"
+     "StateInvariantError",
+     "unsupported or incorrectly versioned model suite"
     ],
     "validate_tick": [
-     "TypeError",
-     "unhashable type: 'TrackedDict'"
+     "StateInvariantError",
+     "unsupported or incorrectly versioned model suite"
     ]
    },
    "name": "registry_suite_dict",

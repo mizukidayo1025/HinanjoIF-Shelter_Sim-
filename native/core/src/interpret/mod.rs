@@ -715,7 +715,7 @@ fn offline_result(request: &Request, parsed: Parsed, eligible: &[&Primitive], fa
     let mut reason = reason.to_owned();
     let issues = match parsed {
         Parsed::Parsed(plan) => {
-            if parse::covers_all_clauses(&request.text)? {
+            if parse::covers_all_clauses(&request.text, &request.summary.zones)? {
                 return Ok(match validate_plan(&plan, &request.summary, eligible) {
                     Ok(()) => Answer {
                         status: "compiled",
@@ -991,8 +991,15 @@ static REDACT_ENTITY: text::Pattern = text::Pattern::new(
 /// "[selected entity]", and stripped. The route then puts "[selected entity]" for the request's
 /// own IDs.
 pub fn question_text(question: &str) -> Result<String> {
+    question_text_keeping(question, |_| false)
+}
+
+/// As `question_text`, but what `REDACT_ENTITY` finds stays where `kept` takes it: a name the
+/// question may name that is no entity's, though it has the form of one (the route's evidence
+/// aliases, "S5", and fields, `staff_load_ratio`; #652, #653).
+pub fn question_text_keeping(question: &str, kept: impl Fn(&str) -> bool) -> Result<String> {
     let sanitized = sanitize(question)?;
-    Ok(text::strip(&text::blank(REDACT_ENTITY.get()?, &sanitized, "[selected entity]")?).to_owned())
+    Ok(text::strip(&text::blank_unless(REDACT_ENTITY.get()?, &sanitized, "[selected entity]", kept)?).to_owned())
 }
 
 /// The `metrics` of a comparison's difference of the frame `other` from the frame `base`, as
@@ -1049,11 +1056,18 @@ pub fn names_entity(raw: &str) -> Result<bool> {
     text::found(REDACT_ENTITY.get()?, raw)
 }
 
-static ALIAS: text::Pattern = text::Pattern::new(r"\bS([1-9][0-9]?)\b", false);
+static ALIAS: text::Pattern = text::Pattern::new(r"(?<![A-Za-z0-9_])S([1-9][0-9]?)(?![A-Za-z0-9_])", false);
 
-/// The evidence alias a question names (`re.search(r"\bS([1-9][0-9]?)\b", question)`), or None.
+/// The evidence alias a question names as a word of its own, "S1" to "S99", or None. The word's
+/// ends are `names_field`'s, not `\b`'s: Python's `\b` finds none between "5" and "の", so the
+/// alias of "S5のminuteは?" was not read (#652).
 pub fn named_alias(question: &str) -> Result<Option<String>> {
     Ok(text::search(ALIAS.get()?, question)?.and_then(|found| found.get(1).map(|digits| format!("S{}", digits.as_str()))))
+}
+
+/// Whether `text` is an evidence alias and nothing else: "S1" to "S99" (`named_alias`).
+pub fn is_alias(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'S', b'1'..=b'9'] | [b'S', b'1'..=b'9', b'0'..=b'9'])
 }
 
 /// Whether the question names the field `field` as a word of its own

@@ -210,3 +210,35 @@ fn a_typed_program_the_checks_refuse_on_every_world_is_a_400_invalid_effect_prog
         }
     }
 }
+
+// ---- A comparison's shared origin (frames.rs `Comparison::of_receipts`) ----------------------------
+
+use sheltersim_core::answers::frames::{Comparison, Receipt};
+
+fn receipt(branch_id: &str, minute: i64, state_hash: &str, checkpoint_hash: &str) -> Receipt {
+    Receipt { branch_id: branch_id.to_owned(), minute, state_hash: state_hash.to_owned(), checkpoint_hash: Some(checkpoint_hash.to_owned()) }
+}
+
+fn paired(ids: &[&str], receipts: Vec<Option<Receipt>>) -> bool {
+    Comparison::of_receipts(ids.iter().map(|id| (*id).to_owned()).collect(), (120, 150), receipts).paired
+}
+
+/// main → c1 forked at 40 → c2 forked from c1 at 120: whether the two share an origin does not
+/// depend on the order the caller names them in (`branch_ids=c1,c2` and `c2,c1`, #651).
+#[test]
+fn a_parent_and_its_child_share_an_origin_in_either_order() {
+    let c1 = receipt("main", 40, "s-main-40", "h-main");
+    let c2 = receipt("c1", 120, "s-c1-120", "h-c1");
+    let child_first = paired(&["c2", "c1"], vec![Some(c2.clone()), Some(c1.clone())]);
+    let parent_first = paired(&["c1", "c2"], vec![Some(c1), Some(c2)]);
+    assert_eq!(parent_first, child_first, "shared_origin depends on branch_ids' order: c1,c2 = {parent_first}, c2,c1 = {child_first}");
+}
+
+/// main → c1 forked at 40, main computed on, c3 forked at 40 again: the two siblings' receipts name
+/// the same branch, minute and state; only the parent's head at the time of the fork differs (#651).
+#[test]
+fn siblings_forked_at_the_same_parent_state_share_an_origin() {
+    let c1 = receipt("main", 40, "a5d9789d", "1d4ac9d2");
+    let c3 = receipt("main", 40, "a5d9789d", "aa93c7cb");
+    assert!(paired(&["c1", "c3"], vec![Some(c1), Some(c3)]), "siblings forked from main at 40 with the same state_hash are not paired");
+}

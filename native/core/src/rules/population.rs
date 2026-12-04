@@ -2944,7 +2944,8 @@ fn remove_social_relationships(world: &World, inputs: &Inputs, agent_id: &str) -
     Ok(archived)
 }
 
-/// The person removed from the information state: the messages the person started.
+/// The person removed from the information state, their requests to staff with them, and the
+/// claims they started out of the requests of who stays: the messages the person started.
 fn remove_information_state(world: &World, inputs: &Inputs, agent_id: &str) -> Result<HashSet<Arc<str>>> {
     let mut withdrawn = HashSet::new();
     if typed_of::<InformationRow>(world, INFORMATION, &inputs.namespaces.information)?.is_none() {
@@ -2973,7 +2974,7 @@ fn remove_information_state(world: &World, inputs: &Inputs, agent_id: &str) -> R
             }
         }
     }
-    info.support_requests.retain(|item| &*item.agent_id != agent_id);
+    info.forget_requests(agent_id, |id| withdrawn.contains(id));
     Ok(withdrawn)
 }
 
@@ -3189,7 +3190,7 @@ fn context_is_plain(value: &V) -> Result<ContextParts> {
     }
     match map.get("care_support_needs") {
         None => {}
-        Some(V::List(items)) if items.len() <= 8 => {
+        Some(V::List(items)) if items.len() <= SUPPORT_KINDS.len() => {
             let mut seen = HashSet::new();
             for item in items {
                 let V::Str(kind) = item else {

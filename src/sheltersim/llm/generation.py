@@ -69,6 +69,9 @@ def generate_initial_needs(
 
     document = json.loads(scenario.canonical_json())
     usage = router.records[-1]
+    # The call's cost and cache hit stay in the router's records and the usage ledger, not in the
+    # Scenario: the same recorded answer replayed makes the same Scenario (#693), as
+    # `prepare._stable_provenance` keeps for a generated Scenario.
     for profile in document["profiles"]:
         profile["initial_needs"] = generated[profile["id"]]
         profile["provenance"]["source_kind"] = "llm"
@@ -79,8 +82,6 @@ def generate_initial_needs(
         "schema_version": task.schema_version,
         "input_hash": task.input_hash,
         "output_hash": hashlib.sha256(output.encode("utf-8")).hexdigest(),
-        "estimated_cost_usd": usage.estimated_cost_usd,
-        "cache_hit": usage.cache_hit,
         "assumption": "synthetic normalized inputs; not an empirical population model",
     }
     return ScenarioSpec.model_validate(document)

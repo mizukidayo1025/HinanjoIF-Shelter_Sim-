@@ -26,6 +26,7 @@ use indexmap::IndexMap;
 
 use crate::cell::ShardRef;
 use crate::config::movement::Movement;
+use crate::config::queues::is_not_one;
 use crate::entities::{Activity, Entities, FacilityRow, TaskRow};
 use crate::error::{Error, Result};
 use crate::events::writer::WriteResult;
@@ -105,10 +106,8 @@ pub struct Routers {
 /// independent walker. The staff's router is a result of its own, so that the people's is kept
 /// first, as before.
 pub fn routers_of(world: &World, capacities: &RouteCapacities, geo: Option<&Arc<Geo>>) -> Result<Routers> {
-    let (people, edges) = {
-        let rows = world.entities.try_borrow()?;
-        (Arc::new(Router::of_tables(&rows.zones, &rows.zone_edges, capacities)?), rows.zone_edges.len())
-    };
+    let people = people_router_of(world, capacities)?;
+    let edges = world.entities.try_borrow()?.zone_edges.len();
     let staff = (|| {
         if edges > 0 && map(&configs_of(world)?.0)?.contains_key("facility_geometry") {
             let geo = plan(geo)?;
@@ -118,6 +117,12 @@ pub fn routers_of(world: &World, capacities: &RouteCapacities, geo: Option<&Arc<
         }
     })();
     Ok(Routers { people, staff })
+}
+
+/// The people's router alone, from the world's tables now (`routers_of`'s): it reads no floor plan.
+pub fn people_router_of(world: &World, capacities: &RouteCapacities) -> Result<Arc<Router>> {
+    let rows = world.entities.try_borrow()?;
+    Ok(Arc::new(Router::of_tables(&rows.zones, &rows.zone_edges, capacities)?))
 }
 
 /// A route on the world's graph (`Router::of_tables`) with nothing closed, for a rule that has no
@@ -914,16 +919,14 @@ struct QueueCapacities<'a>(Option<&'a IndexMap<Arc<str>, V>>);
 
 impl<'a> QueueCapacities<'a> {
     /// The config's checks of a queue's capacity (`queue_has_capacity`), in a fixed order: no
-    /// capacities where the configs have no queue config, or the config has none.
+    /// capacities where the configs have no queue config, or the config has none. The schema is
+    /// read as the config's check reads it (`config::queues`): 1 where the config has none (#742).
     fn of(configs: &'a V) -> Result<Self> {
         let Some(config) = map(configs)?.get("facility_queues") else {
             return Ok(Self(None));
         };
         let config = map(config)?;
-        let Some(schema) = config.get("schema_version") else {
-            return refuse("the queue config has no schema");
-        };
-        if kit::exact_int(schema)? != 1 {
+        if config.get("schema_version").is_some_and(is_not_one) {
             return refuse("another queue config");
         }
         let Some(capacities) = config.get("queue_capacity_by_facility") else {
@@ -985,8 +988,9 @@ pub enum Selected {
 
 /// The choice of a toilet (no `resource_kind`) or a resource facility, which differ in which
 /// facilities they take, changing nothing: the capacity waits the routes would record go in
-/// `waits`, whose sequences the caller reserves before the trip it plans. `knows` is the section
-/// `knowledge_is_limited` that a person's knowledge of a facility reads.
+/// `waits`, in the order of the facilities' IDs, whose sequences the caller reserves before the
+/// trip it plans. `knows` is the section `knowledge_is_limited` that a person's knowledge of a
+/// facility reads.
 pub fn select(
     world: &World,
     routing: &Routing<'_>,
@@ -996,7 +1000,7 @@ pub fn select(
     waits: &mut Vec<CapacityWait>,
 ) -> Result<Selected> {
     let resource = resource_kind.is_some();
-    let (agent_zone, listed) = {
+    let (agent_zone, mut listed) = {
         let rows = world.rows()?;
         let Some(agent) = rows.agents.get(agent_id) else {
             return refuse("no such agent");
@@ -1031,6 +1035,11 @@ pub fn select(
         }
         (agent.zone_id.clone(), listed)
     };
+    // By ID, whatever order the table holds the facilities in: the routes are asked, and their
+    // capacity waits recorded, in this order. A facility added in the Run (`add_toilet`) is last in
+    // the table until the next transaction puts it in canonical order, and by its ID in a Run
+    // restored in between (#665).
+    listed.sort_by(|first, second| first.id.as_bytes().cmp(second.id.as_bytes()));
     let mut known = Vec::with_capacity(listed.len());
     for candidate in listed {
         if knows_facility(world, knows, Some(agent_id), Some(&candidate.id))? {

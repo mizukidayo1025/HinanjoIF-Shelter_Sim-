@@ -46,6 +46,11 @@ const MAX_CANDIDATES: usize = 100;
 const MAX_SCHEDULED_EVENTS: usize = 100;
 const MAX_QUEUE: usize = 10_000;
 const MAX_EFFECT_DURATION: i64 = 60 * 24 * 366;
+/// The queue priority of a facility modifier's expiry event: before the events of priority 0 due
+/// at the same minute (a Scenario's `facility_outage` or `facility_recovery`, the start of the next
+/// modifier of the program), as `validate` takes a modifier's window as [start, end), over at its
+/// end minute (#679, #680).
+const FACILITY_EXPIRY_PRIORITY: i64 = -10;
 const SUPPORT_MODES: [&str; 5] = ["native", "composed", "approximate", "clarification_required", "not_simulatable"];
 const GUARD_OPERATORS: [&str; 8] = ["eq", "ne", "gt", "gte", "lt", "lte", "and", "or"];
 const GUARD_FIELDS: [&str; 7] =
@@ -1674,7 +1679,15 @@ fn schedule_facility_outage(world: &World, program: &EffectProgram, effect: &Eff
     )?;
     let duration = world.duration_minutes()?;
     if let Some(end) = effect.end_minute.filter(|end| *end < duration) {
-        make(effect, end, "effect_program_expire", head(&[("modifier_id", modifier), ("facility_id", V::Str(target.clone()))]), "expiry", 20, Some(start))?;
+        make(
+            effect,
+            end,
+            "effect_program_expire",
+            head(&[("modifier_id", modifier), ("facility_id", V::Str(target.clone()))]),
+            "expiry",
+            FACILITY_EXPIRY_PRIORITY,
+            Some(start),
+        )?;
     }
     Ok(())
 }

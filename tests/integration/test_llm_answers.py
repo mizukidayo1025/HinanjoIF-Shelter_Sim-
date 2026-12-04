@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 from support.isolation import _isolate
+from support.llm import fake_anthropic
 from support.llm_relay import relay_requests, router_request
 
 from sheltersim.experiments.scenario import ScenarioSpec
@@ -30,7 +31,7 @@ from sheltersim.web.projects import ProjectAPI
 END = 30
 QUESTION_VERSION = "read-only-results-chat-v3-run-summary"
 REVIEW_VERSION = "evidence-review-v1"
-QUESTION_KEY = "786301cfa13ebfe07684294e74a015ec34d896f45153149a9338127927d4397e"
+QUESTION_KEY = "3c27559be77accd5a84fe073e0f4a0d2b214566b1c522c46c045c71f610283e2"
 REVIEW_KEY = "ad5f34b6442a3def1f881135e9d87d98ea426a23c5dbdc573d0980e07e325146"
 COMPILER_KEY = "ee3939e1a4e39805baf9e106414704bd2344ee3e6b6770bec19f106a7f7974f3"
 REPAIR_KEY = "631ff3fd30d1dd3376d534beec770079cff1bfe1300a5d1c5efb1469741552b7"
@@ -61,9 +62,8 @@ class FakeProvider:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, provider: Any, mode: str = "record") -> None:
-    """The configured LLM mode, with `provider` in place of Anthropic's (no key is read)."""
-    monkeypatch.setenv("SHELTERSIM_LLM_MODE", mode)
-    monkeypatch.setattr("sheltersim.llm.provider.AnthropicProvider", lambda _key: provider)
+    """The configured LLM mode, with `provider` in place of Anthropic's and a test-only key."""
+    fake_anthropic(monkeypatch, provider, mode)
 
 
 def scalars(data: Any, prefix: str = ""):
@@ -394,6 +394,36 @@ def test_without_an_accepted_plan_the_rules_read_the_text_or_a_stop_policy_refus
         preview(completed_api, "空に虹をかけたい")
     assert refused.value.args[0] == 409
     assert refused.value.args[2] == "intervention_compiler_unavailable"
+
+
+def test_record_mode_without_an_api_key_answers_as_the_server_without_one(
+    completed_api, monkeypatch
+):
+    """Record mode with no API key: llm-status says the AI is off, so a question is refused as
+    offline (409 `question_offline`) and an intervention preview is the offline compiler's, not
+    the Provider's error the server answers with 500 (#697)."""
+    import dataclasses
+
+    from sheltersim.llm.config import LLMSettings
+    from sheltersim.web.projects import answers
+    from sheltersim.web.server import llm_status
+
+    monkeypatch.setenv("SHELTERSIM_LLM_MODE", "record")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    # The module's `llm_run` keeps its test-only key (`fake_anthropic`) while it lives: no key.
+    from_env = LLMSettings.from_env
+    monkeypatch.setattr(
+        LLMSettings,
+        "from_env",
+        classmethod(lambda _cls: dataclasses.replace(from_env(), api_key=None)),
+    )
+    assert llm_status(LLMSettings.from_env())["available"] is False
+    with pytest.raises(answers().Refused) as refused:
+        ask(completed_api, "What was recorded?")
+    assert (refused.value.args[0], refused.value.args[2]) == (409, "question_offline")
+    answer = preview(completed_api, "トイレが足りないので増やしたい")
+    assert answer["preview_id"]
+    assert answer["program"]["compiler_provenance"]["compiler_kind"] != "llm"
 
 
 def test_the_live_feature_check_takes_routes_that_exist(live_feature_route, tmp_path, monkeypatch):

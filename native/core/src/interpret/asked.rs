@@ -252,7 +252,7 @@ impl Compiling {
         let choices: Vec<&str> = document["choices"].as_array().map(|items| items.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         if status == "clarification_required" && !choices.is_empty() && choices.iter().all(|choice| zone_ids.contains(choice)) {
             if let Parsed::Parsed(offline) = parse::parse(&request.text, &request.branch_id, request.selected_minute, &request.summary)? {
-                if parse::covers_all_clauses(&request.text)? {
+                if parse::covers_all_clauses(&request.text, &request.summary.zones)? {
                     // Opus asked which zone, but the rules choose it from the scenario data the
                     // same way every time (#35); the plan says which data chose it.
                     let reason = "Opus asked for the zone, which the scenario data determines";

@@ -205,8 +205,19 @@ fn the_queue_policies_and_the_errors_of_their_constructors() {
         weighted(json!({"persistence_urgency_threshold": 0})).unwrap(),
         QueuePolicy::NeedWeighted { limits: [120, 240, 360], threshold: 0.0, retry: 15 }
     );
-    // The strict policy reads no field of a dict.
+    // The strict policy reads no other field of a dict.
     assert_eq!(queues(json!({"facility_queues": {"other": 1}})).strict, Ok(QueuePolicy::Strict));
+    // The schema and the capacities hold under either policy: the choice of a facility reads them
+    // whichever queue model runs (#742).
+    let strict = |config: Value| queues(json!({"facility_queues": config})).strict;
+    assert_eq!(value_error(strict(json!({"schema_version": 2}))), "facility_queues requires schema_version 1");
+    let capacities = "queue capacities must map facility IDs to non-negative integers or null";
+    for bad in [json!([]), json!({"f1": -1}), json!({"f1": 1.0}), json!({"f1": true}), json!({"f1": "2"})] {
+        assert_eq!(value_error(strict(json!({"queue_capacity_by_facility": bad.clone()}))), capacities, "{bad}");
+        assert_eq!(value_error(weighted(json!({"queue_capacity_by_facility": bad.clone()}))), capacities, "{bad}");
+    }
+    assert_eq!(strict(json!({"queue_capacity_by_facility": {"f1": 0, "f2": null}})), Ok(QueuePolicy::Strict));
+    assert!(weighted(json!({"queue_capacity_by_facility": {"f1": 0, "f2": null}})).is_ok());
 }
 
 #[test]

@@ -22,6 +22,25 @@ class _CountingProvider:
         )
 
 
+def fake_anthropic(monkeypatch: pytest.MonkeyPatch, provider: Any, mode: str = "record") -> None:
+    """A server with an API key, offline: the LLM mode `mode`, `provider` in place of
+    Anthropic's, and a test-only key in the settings the server reads (`LLMSettings.from_env`
+    drops a real one under pytest). Without a key, record mode is the server's AI off: its
+    answers ask no LLM (#697)."""
+    import dataclasses
+
+    from sheltersim.llm.config import LLMSettings
+
+    from_env = LLMSettings.from_env
+    monkeypatch.setenv("SHELTERSIM_LLM_MODE", mode)
+    monkeypatch.setattr("sheltersim.llm.provider.AnthropicProvider", lambda _key: provider)
+    monkeypatch.setattr(
+        LLMSettings,
+        "from_env",
+        classmethod(lambda _cls: dataclasses.replace(from_env(), api_key="test-only-key")),
+    )
+
+
 @pytest.fixture
 def counting_provider() -> _CountingProvider:
     """A fake LLM provider that answers {"ok":true} and counts its calls."""

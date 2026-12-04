@@ -117,3 +117,195 @@ def test_scenario_rejects_reused_event_sequence() -> None:
 
     with pytest.raises(ValidationError, match="duplicate IDs in scheduled event sequences"):
         ScenarioSpec.model_validate(scenario_json)
+
+
+def _spatial_scenario_without_geometry() -> dict:
+    """A recorded Scenario with `spatial_constraints`, its `facility_geometry` removed."""
+    from support.initial_corpus import load_corpus
+
+    document = next(
+        json.loads(case["scenario"])
+        for case in load_corpus()
+        if "spatial_constraints" in json.loads(case["scenario"])["model_configs"]
+    )
+    document["model_configs"].pop("facility_geometry")
+    return document
+
+
+def test_scenario_rejects_spatial_constraints_without_facility_geometry() -> None:
+    """spatial_constraints without facility_geometry is a refused input, not a KeyError
+    (#716)."""
+    with pytest.raises(ValidationError, match="spatial_constraints requires facility_geometry"):
+        ScenarioSpec.model_validate(_spatial_scenario_without_geometry())
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        pytest.param("append_no_id", id="source-without-id"),
+        pytest.param(["SRC-X"], id="string-source"),
+        pytest.param({"SRC-X": {}}, id="mapping-of-sources"),
+    ],
+)
+def test_population_context_rejects_malformed_provenance_sources(sources: object) -> None:
+    """Provenance sources that are not records with an ID are a refused input, not a KeyError
+    or TypeError (#717)."""
+    from sheltersim.experiments.initial_scenario import (
+        InitialScenarioBuilder,
+        InitialScenarioRequest,
+    )
+
+    scenario = (
+        InitialScenarioBuilder()
+        .build(
+            InitialScenarioRequest(
+                municipality="Synthetic municipality", disaster="earthquake", evacuees=6, seed=7
+            )
+        )
+        .scenario
+    )
+    document = scenario.model_dump(mode="json")
+    assert "population_context" in document["model_configs"]
+    ScenarioSpec.model_validate(document)
+    if sources == "append_no_id":
+        document["provenance"]["sources"].append({"title": "no id"})
+    else:
+        document["provenance"]["sources"] = sources
+
+    with pytest.raises(ValidationError, match="provenance sources must be records with an ID"):
+        ScenarioSpec.model_validate(document)
+
+
+def _heat_scenario(due_minutes: list[int]) -> dict:
+    document = json.loads(SCENARIO_100_AGENTS.read_text(encoding="utf-8"))
+    document["model_configs"]["infrastructure"] = {}
+    document["scheduled_events"] = [
+        {
+            "id": f"heat-{due}",
+            "kind": "exogenous",
+            "due_minute": due,
+            "priority": 0,
+            "sequence": index,
+            "event_type": "extreme_heat",
+            "payload": {"stressor_id": f"s{due}", "zone_id": "sleeping", "until_minute": 100},
+            "source_id": "ASM-TEST",
+        }
+        for index, due in enumerate(due_minutes)
+    ]
+    return document
+
+
+def test_stressor_zone_limit_does_not_depend_on_event_input_order() -> None:
+    """17 overlapping extreme_heat events in one zone are refused in any input order (#743).
+
+    The limit counts the stressors in the order the Run starts them, which is also the order of
+    the canonical JSON, so a Scenario that passes is one whose canonical form passes again.
+    """
+    for due_minutes in (list(range(16, -1, -1)), list(range(0, 17))):
+        with pytest.raises(ValidationError, match="at most 16 active stressor events"):
+            ScenarioSpec.model_validate(_heat_scenario(due_minutes))
+
+    sixteen = ScenarioSpec.model_validate(_heat_scenario(list(range(15, -1, -1))))
+    assert (
+        ScenarioSpec.from_json(sixteen.canonical_json()).canonical_json()
+        == sixteen.canonical_json()
+    )
+    # One that ends before the next starts leaves room for it.
+    ended = _heat_scenario(list(range(16, -1, -1)))
+    ended["scheduled_events"][-1]["payload"]["until_minute"] = 16
+    assert ScenarioSpec.model_validate(ended).canonical_json()
+
+
+def test_malformed_stressor_zone_id_is_a_validation_error() -> None:
+    """A ValidationError, not a TypeError or AttributeError that escapes the check (#743)."""
+    document = _heat_scenario([0])
+    document["scheduled_events"][0]["payload"]["zone_id"] = ["sleeping"]
+
+    with pytest.raises(ValidationError, match="invalid environmental targets"):
+        ScenarioSpec.model_validate(document)
+
+
+def test_malformed_reserve_agent_id_is_a_validation_error() -> None:
+    """A ValidationError, not a TypeError or AttributeError that escapes the check (#743)."""
+    document = json.loads(SCENARIO_100_AGENTS.read_text(encoding="utf-8"))
+    document["initial_stock"] = {
+        "schema_version": 1,
+        "warehouse_id": "warehouse-h05",
+        "zone_id": "sleeping",
+        "water_ml": 5000,
+        "food_meal_units": 10,
+        "source_ids": ["ASM-TEST"],
+    }
+    document["scheduled_events"] = [
+        {
+            "id": "reserve-1",
+            "kind": "exogenous",
+            "due_minute": 0,
+            "priority": 0,
+            "sequence": 0,
+            "event_type": "resource_reserve",
+            "payload": {
+                "warehouse_id": "warehouse-h05",
+                "resource_id": "water_ml",
+                "reservation_id": "r1",
+                "agent_id": ["A001"],
+                "quantity": 1,
+            },
+            "source_id": "ASM-TEST",
+        }
+    ]
+
+    with pytest.raises(ValidationError, match="references an unknown Agent"):
+        ScenarioSpec.model_validate(document)
+
+
+def test_malformed_correction_reliability_map_is_a_validation_error() -> None:
+    """A ValidationError, not a TypeError or AttributeError that escapes the check (#743)."""
+    document = json.loads(SCENARIO_100_AGENTS.read_text(encoding="utf-8"))
+    document["model_configs"]["information_spread"] = {"correction_source_reliability_by_id": []}
+
+    with pytest.raises(ValidationError, match="correction source reliability"):
+        ScenarioSpec.model_validate(document)
+
+
+def test_malformed_policy_registry_suite_id_is_a_validation_error() -> None:
+    """A ValidationError, not a TypeError or AttributeError that escapes the check (#743)."""
+    document = json.loads(SCENARIO_100_AGENTS.read_text(encoding="utf-8"))
+    document["model_configs"]["policy_registry"] = {"schema_version": 3, "suite_id": []}
+
+    with pytest.raises(ValidationError, match="unsupported or incorrectly versioned model suite"):
+        ScenarioSpec.model_validate(document)
+
+
+@pytest.mark.parametrize(
+    ("queues", "message"),
+    [
+        ({"schema_version": 2}, "facility_queues requires schema_version 1"),
+        ({"queue_capacity_by_facility": {"toilet_1": -1}}, "queue capacities must map"),
+        ({"queue_capacity_by_facility": {"toilet_1": 1.5}}, "queue capacities must map"),
+        ({"queue_capacity_by_facility": []}, "queue capacities must map"),
+    ],
+)
+def test_scenario_refuses_a_queue_config_the_choice_of_a_facility_cannot_read(
+    queues: dict, message: str
+) -> None:
+    """The strict queue model's Scenario is checked too: the choice of a facility reads the
+    schema and the capacities whichever queue model runs (#742)."""
+    document = json.loads(SCENARIO_100_AGENTS.read_text(encoding="utf-8"))
+    document["model_configs"]["facility_queues"] = queues
+
+    with pytest.raises(ValidationError, match=message):
+        ScenarioSpec.model_validate(document)
+
+
+def test_scenario_refuses_a_need_weighted_queue_retry_delay_out_of_range(
+    generated_scenario,
+) -> None:
+    """The Scenario's check runs the queue model's own (#742): before, a retry delay of 0 passed
+    and the Run stopped at the minute the queue rules first read it."""
+    document = generated_scenario.model_dump(mode="json")
+    document["model_configs"].setdefault("facility_queues", {"schema_version": 1})
+    document["model_configs"]["facility_queues"]["retry_delay_minutes"] = 0
+
+    with pytest.raises(ValidationError, match="queue retry delay must be between 1 and 1440"):
+        ScenarioSpec.model_validate(document)

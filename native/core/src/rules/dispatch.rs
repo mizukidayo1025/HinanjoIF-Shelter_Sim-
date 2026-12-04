@@ -234,11 +234,24 @@ where
             })
             .collect::<crate::error::Result<Vec<_>>>()
     })?;
+    // The events of a dispatch that changes the space read the people's router of the space before
+    // it (`routes.rs`). A Run that asked a route since the last refresh holds that router; one that
+    // did not (a Run restored since, a Branch's first tick) would build it after the change, at the
+    // walk home of a later event (`home_of`), and part from the Run that never stopped (#664).
+    if due.iter().any(|(_, row)| changes_the_space(&row.event_type)) {
+        crate::rules::tick::propose::hold_people_router(tick)?;
+    }
     let mut outcomes = Vec::with_capacity(due.len());
     for (event_id, row) in due {
         one_event(tick, &event_id, row, &mut outcomes)?;
     }
     after_events(tick, &outcomes)
+}
+
+/// Whether an applied event of this type changes the space the Run's routers are of: the zone
+/// edges a route is closed or opened on, and the floor plan.
+fn changes_the_space(event_type: &str) -> bool {
+    matches!(event_type, "effect_program_geometry" | "effect_program_geometry_expire" | "effect_program_structure")
 }
 
 // ---- A dispatcher a caller holds alone (decision D3, lane P9-3b) -------------------------------------
@@ -746,12 +759,15 @@ where
     H::Error: From<WriteError>,
 {
     let restores = native.kind == HandlerKind::FacilityRecovery;
-    let result = (|| {
+    let result = (|| -> std::result::Result<Vec<Made>, H::Error> {
         let holding = tick.holding()?;
         let program = holding.held(effects::MARKER, "the world holds another effect_program_v1");
         let infrastructure = holding.held(handlers::INFRASTRUCTURE, "the world holds another infrastructure state");
-        let inputs = handlers::FacilityIn { program: &program, infrastructure: &infrastructure, shared_absent: !holding.contains("shared_operations_v1") };
-        tick.world(|world| handlers::facility_units(world, &inputs, row, restores))
+        let shared_absent = !holding.contains("shared_operations_v1");
+        let inputs = handlers::FacilityIn { program: &program, infrastructure: &infrastructure, shared_absent };
+        let mut made: Vec<Made> = tick.world(|world| handlers::facility_units(world, &inputs, row, restores))?.into_iter().collect();
+        made.extend(handlers::facility_units_after(tick.cell, tick.host, &infrastructure, shared_absent, row)?);
+        Ok(made)
     })();
     let made = result?;
     Ok(Handled::records(made.into_iter().map(Record::from).collect()))
@@ -1134,7 +1150,7 @@ fn after_events<C: WorldCell, H: Host, R: RunCell>(tick: &mut Tick<'_, C, H, R>,
     for outcome in applied() {
         record_applied(tick, &outcome.row)?;
     }
-    if applied().any(|outcome| matches!(&*outcome.row.event_type, "effect_program_geometry" | "effect_program_geometry_expire" | "effect_program_structure")) {
+    if applied().any(|outcome| changes_the_space(&outcome.row.event_type)) {
         // The Run's routers are of the old space: they are built again from the world's tables when
         // next asked (`Routes::refresh`, #368). The host's own views follow.
         tick.on_run(|run| run.routes.refresh())?;

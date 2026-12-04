@@ -480,10 +480,12 @@ def _project_command(arguments: argparse.Namespace) -> Any:
                 api, project_id, arguments.run_id, scenario, offline=arguments.offline
             )
             run = api.get([project_id, "runs", arguments.run_id])
-            usage = api.get([project_id, "runs", arguments.run_id, "usage"])
-            llm_status = usage.get("outcomes", {"status": "not_requested"})
+            # The outcomes of the LLM calls of branch `main` (#736).
+            llm_status = api.get(
+                [project_id, "runs", arguments.run_id, "branches", "main", "llm-status"]
+            )["outcomes"]
             _warn_legacy_psychology(scenario)
-            warning = fallback_warning(llm_status) if "outcomes" in usage else None
+            warning = fallback_warning(llm_status)
             if warning is not None:
                 print(f"warning: {warning}", file=sys.stderr)
             return {

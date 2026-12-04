@@ -21,7 +21,8 @@ AIを使う機能は、画面では`<fieldset class="needs-api" data-needs-api>`
 
 ## 対応する段階
 
-- 準備段階では合成Scenarioやprofile案を作れます。結果はpreviewであり、利用者が確認して同じhashを明示承認します。
+- 準備段階では合成Scenarioやprofile案を作れます。結果はpreviewであり、利用者が確認して同じhashを明示承認します。ScenarioのprovenanceにはモデルID、プロンプトの版、入力と出力のhashを入れ、その回の費用と応答テープに当たったか（`cache_hit`）は入れません。記録した応答をreplay modeで使って作り直しても、同じhashになるようにするためです（初期ニーズの`generate_initial_needs`も同じ。#693）。費用は利用記録に残ります。
+- シナリオの文の読み取り（`parse_scenario_text`、ブラウザー版は`sheltersim_core::scenario::text`）では、規則が文に明示された値を読み、LLMの答えより優先します。そのため規則は、ほかの語を値と取り違えないよう狭く読みます（#694〜#696）。自治体名は47都道府県の名前から始め、最初の市区町村（すぐ後に続く区を含む）で終えます。期間は、日付の日（`1月1日`）や、d・h・wで始まる別の英単語（`12 dogs`）の前の数を読みません。避難者数は、職員数（`職員5人`、`5人の職員`）を除いた最初の人数です。バリアフリートイレの数は、車いす・車椅子・バリアフリー・多目的・多機能の語が付いた基数だけです。季節は、ほかの漢字に挟まれていない「春・夏・秋・冬」（後ろに季・期が続くものを含む）と、1語として書かれた英語（`spring`、`fall`など）だけです。
 - event解釈では導入済みprimitiveからEffectProgramを作成できます。previewまたは適用前に、現在Branch、対象ID、導入Policy、範囲、時系列に照らして検証します。
 - runtimeでは設定済みのtriggerで少数の型付き提案を依頼する場合があります。毎tick・全員についてProviderを呼ぶ設計ではありません。
   - 支援要請の優先度判定（support-priority-v2）は、stress閾値と1日あたりの上限の範囲でだけ問い合わせます（model-validation.md参照）。以前のv1は依頼ごとに問い合わせていたため、既定の呼出し上限を開始直後に使い切り、social提案まで届きませんでした。v1の記録を含む履歴はv1のまま再生します。
@@ -100,7 +101,7 @@ fallbackしたtaskはruleの既定値で進むため、その分の結果はoffl
 
 fallbackの理由はoutcome別（max_api_calls、shared_allowance_unavailable、invalid_outputなど）、error_kind別、prompt版別に数えます。集計の表示先は次のとおりです。
 
-- sheltersim runの出力JSONのllm_status（RunのLLMの利用記録〔`GET …/runs/{run}/usage`〕の`outcomes`。offlineのRunは`not_requested`）。degradedまたはall_fallbackのときはstderrに1行の警告を出します。終了codeは0のままです。
+- sheltersim runの出力JSONのllm_status（Branch `main`の`GET …/runs/{run}/branches/main/llm-status`の`outcomes`。offlineのRunは`not_requested`。#736より前は、`outcomes`のないRunの利用記録〔`GET …/runs/{run}/usage`〕を読んでいたため、いつも`not_requested`でした）。degradedまたはall_fallbackのときはstderrに1行の警告を出します。終了codeは0のままです。
 - Project Branchは GET /api/v1/projects/{project}/runs/{run}/branches/{branch}/llm-status。LLMで計算したRun（`runs/{run}/llm.json`のmodeが`offline`でないもの）は、保存したRunのLLMのテープ（形式v7の`llm_tape`の部品）の項目を、読み取り時に同じ規則で集計します（#463）。テープにはerror_kindがないので、`fallback_by_error_kind`はoutcome別と同じ数です。forkしたchild Branchの値には、fork前に親から引き継いだ項目も含みます。LLMなしのRunとブラウザー版は、何も問い合わせていない形（`mode: "offline"`、`not_requested`）を返します。
 
 受理したresponse tapeはstate/input hash、model、prompt、schema版に結び付きます。tickの中の問い合わせのテープは、保存したRunの`llm_tape`の部品に保存します。過去seekは記録結果を使い、暗黙にProviderを呼びません。Branch stateが変わった場合、異なるinputにresponseを再利用しません。
@@ -111,7 +112,7 @@ tickの中でLLMに問い合わせる規則（支援要請の優先度`_prioriti
 
 - 口を通るのは、作業（`task`の名前、stage、プロンプトの版、schemaの版、入力の文、状態のhash、出力のschema、代替の文、出力の上限）と答え（文と、PythonのLLMCallRecordの結果・費用・token）のJSONだけです。プロンプトを作り、答えをschemaで確かめ、世界を書き換えるのは中核です。schemaに合わない答えは、口が何を返しても代替（`invalid_output`）になります。
 - プロンプトは、#428で移したときのPythonの規則と同じ正規のJSONで、bytesも同じでした。状態のhashは中核の世界のdigestです。そのため、Pythonの経路で記録したresponse tape（PythonのCheckpointの中のもの）は再生できません。結果の世界は、ゲートの`llm_tape`のScenario（台本のProvider）が固定します。
-- ローカル版・VM版では、`sheltersim.llm.link.RouterLink`がPythonの`LLMRouter`を口につなぎます（`PlainRun.set_llm(RouterLink(router))`）。予算・呼出し上限・response tape・利用記録のobserverは、routerのものがそのまま働きます。routerが止める設定（`LLMErrorPolicy.STOP`）の誤りや口が投げた例外は、tickを止め、`advance`の`RuntimeError`の原因（`__cause__`）になります。
+- ローカル版・VM版では、`sheltersim.llm.link.RouterLink`がPythonの`LLMRouter`を口につなぎます（`PlainRun.set_llm(RouterLink(router))`）。予算・呼出し上限・response tape・利用記録のobserverは、routerのものがそのまま働きます。routerが止める設定（`LLMErrorPolicy.STOP`）の誤りや口が投げた例外は、tickを止め、`advance`の`RuntimeError`の原因（`__cause__`）になります。口が答えの形でない返事（JSONでないものなど、`llm::Reply::from_json`が断るもの）を返したときも、規則の誤り（支援要請を断ったと数える`ValueError`など）としては扱わず、tickを止めます。その問い合わせはテープに残らないので、続けるとテープで計算し直せないRunになるためです（#666）。
 - APIキーがない（offlineの）口には、中核は何も問い合わせず、世界も変えません。結果はLLMのないRunと同じです。社会の方針の判断の記録（`record_kind`が`dialogue`の行）は、保存したRunから外した後（#478）、中核も書かなくなりました（#556）。
 - 問い合わせごとに、LLMのテープの項目（作業、版、入力と状態のhash、答えの文と結果・費用）を1つ残します（`PlainRun.take_tape()`）。保存の形式v7では`llm_tape`の部品に入ります。プロンプトとモデルの自由な文（優先度の`rationale`）は残しません。
 - 保存した点の間の分を開くときは、前の保存した点に戻し、その点の件数より後のテープの項目で計算し直します（`PlainRun.set_llm_replay`、中核の`llm::Replay`）。順が違う問い合わせや、テープより先の問い合わせはtickを止めます。過去の計算でProviderを呼ぶことはありません。続きを計算するときは、テープの後に渡した口へ進みます。
@@ -129,7 +130,7 @@ tickの中でLLMに問い合わせる規則（支援要請の優先度`_prioriti
 - 計算の終わりのレビュー（`answers::report`）：LLMで計算したRunのBranchが終わったとき、計算のworkerが、終わりの分のRunから証拠（最後のKPI、重要なイベント、Scenarioの仮定のID）と作業（`run_review`、`evidence-review-v1`）を作り、Runのrouterに問い合わせ、答えの符号を証拠と照らしてreportを保存してから、Branchを`completed`にします（`web/worker_process.py`の`review`）。合えば`validated`、合わなければ`rejected`（理由つき）、代替なら`rule_fallback`です。markdownは証拠の値と決まった語だけで作り、モデルの文は入りません。比べるBranchのない証拠なので、増減（`increase`など）を答えた符号は`rejected`になります。問い合わせに失敗してもBranchは`completed`のままで、reportは最初に読まれたときにLLMなしで作ります。LLMなしのRun（画面のofflineのRun、offlineの実験）は、今までどおり最初に読まれたときに作ります。
 - 介入の文章の読み取り（`interpret::Compiling`、`answers::interventions::PreviewPlan::compiling`）：APIキーのあるサーバーでは、#463より前のPythonの`compile_natural_language`と同じ作業（`intervention_compiler`、介入のstage、`geometry-population-effect-compiler-v2`、入力の上限64 KiB）で読みます。LLMに示す作用は、中核が確かめて予定できる6つ（`facility_outage`、`add_staff`、`add_toilet`、`water_outage`、`add_evacuees`、`depart_evacuees`、`program::supports`）のうち、その分岐の方策と対象で使えるものだけです。ほかの作用の案は、プレビューも適用もできないためです。答えは、状態ごとの決まり、作用の対象・時刻・上限、中核のEffectProgramの契約、作用ごとのparameter（AIに渡すschemaは全作用のparameterを1つにまとめているため、その作用の範囲と必須の項目はここで確かめます。#643）で確かめ、断られた案は誤りを添えて1回だけ直してもらいます（`intervention_repair`、`h07-opus-effect-compiler-v1-repair1`）。受け付けた案がないときは規則で読み、その理由を`limitations`に書きます。routerが止める設定（`SHELTERSIM_LLM_ERROR_POLICY=stop`）では、規則に替えず409 `intervention_compiler_unavailable`で断ります。Opusが区域を聞き返し、規則がシナリオのデータから区域を決められるときは、規則の案を使います（#35）。採用した応答はRunの`compiler-tape.json`に保存します。
 - PDFレポートの考察（`answers::pdf`、`PdfPlan`・`PdfAnalysis`）：レポートのデータ（条件、各BranchのKPI・時系列・問題の継続・記録したイベントと介入、B−Aの差）と、LLMが引用できる根拠（facts。利用者の名前・場所・ID・自由な文は送らない別名だけ）を中核が作ります。データと根拠だけのレポートはLLMなしで答えます（#582）。要求が考察を求めたとき（`"analysis": true`）だけ、作業（`pdf_analysis`、`pdf-analysis-ja-v2`、Opus）を問い合わせます。答えはOpusであること、schema、各段落の根拠ID、数値・引用・因果断定の表現、仮説と提案の文末で確かめます。通らなければ、断った理由を規則に足して1回だけ頼み直し（#608）、それも通らなければ409で理由を示して断り、レポートを作りません。道の答えはデータ・根拠・確かめた分析のJSONで、画面が印刷用ページに並べます（#470、[pdf-report-export.md](pdf-report-export.md)）。保存はPythonです。
-- ローカル版・VM版の口は、Runの利用枠で数える`RouterLink`です（`sheltersim.llm.link.analysis_link`）。採用した応答はRunの`analysis-tape.json`に保存するので、replay modeでは、同じ証拠への同じ問い合わせにProviderを呼ばずに同じ答えを返します。APIキーがない（effective modeがofflineの）サーバーは口を作らず、今までと同じbytesの答え（ブラウザー版と同じ）を返します。ただし結果への質問は、確かめの後に409 `question_offline`で断り、会話の記録も残しません（#585）。
+- ローカル版・VM版の口は、Runの利用枠で数える`RouterLink`です（`sheltersim.llm.link.analysis_link`）。採用した応答はRunの`analysis-tape.json`に保存するので、replay modeでは、同じ証拠への同じ問い合わせにProviderを呼ばずに同じ答えを返します。APIキーがない（effective modeがoffline、またはkeyのないrecord modeの。`GET /api/v1/llm`がOFFと答える）サーバーは口を作らず、今までと同じbytesの答え（ブラウザー版と同じ）を返します。ただし結果への質問は、確かめの後に409 `question_offline`で断り、会話の記録も残しません（#585）。
 - ブラウザー版は、中核の作業のJSONをそのまま中継に送ります（#470、下の「ブラウザー版の中継」の「中核の作業」）。中継は作業を中核の作業目録と照らし、プロンプトはPythonのrouterと同じに作ります。ブラウザーは、結果への質問と介入の文章の読み取りを中継に頼みます（[project-persistence.md](project-persistence.md#ブラウザーの比較と質問307308)）。介入の文章の読み取りは、受け付けた案がないとき・中継が答えられないとき、規則に替えずに理由を返して失敗します（止める設定と同じ、#580・#584）。介入は画面で作用・対象・量を選んで組み立てるのが主で（#584）、文章での指示は API が ON のときだけ画面に出る選択肢です。分析レポート（PDF）の考察も中継に頼みます（[pdf-report-export.md](pdf-report-export.md)）。
 
 ## ブラウザー版の中継（#419）

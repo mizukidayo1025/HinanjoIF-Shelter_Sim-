@@ -304,6 +304,8 @@ if (only.size === 0 || only.has("regional")) {
       return JSON.parse(new TextDecoder().decode(outageSimulation.frame("outages", "main", minute)));
     };
     const initial = frameAt(0);
+    assert.equal(initial.operational_demand.resources.water_ml, 8700);
+    assert.equal(initial.operational_demand.resources.food_meal_units, 63);
     const down = frameAt(11);
     const restored = frameAt(21);
     const waterDown = frameAt(26);

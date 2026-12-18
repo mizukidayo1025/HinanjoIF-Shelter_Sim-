@@ -1706,7 +1706,7 @@ def _household_axes(
             if _is_total(label):
                 totals.append(label)
                 continue
-            match = re.fullmatch(r"(\d+)\s*人(?:世帯)?", label)
+            match = re.fullmatch(r"(?:世帯人員が)?(\d+)\s*人(?:以上)?(?:世帯)?", label)
             unit = (row.unit or "").casefold()
             if (
                 match is None
@@ -1749,7 +1749,8 @@ def household_mix_from_observations(
 ) -> HouseholdSizeMix | None:
     """Convert an unambiguous count of households by household-size category to weights.
 
-    Rows of the axis's total (総数) are left out, as for age bands.
+    Rows of the axis's total (総数) are left out, as for age bands. An open-ended
+    size class uses its lower bound as the synthetic household size.
     """
     axes = _household_axes(tuple(observations), dimension_id)
     return axes[0][0] if len(axes) == 1 else None
@@ -1880,7 +1881,7 @@ def _draw_age(draw: float, rng: CounterRNG, profile_id: str, bands: tuple[AgeBan
 
 
 def _parse_age_range(label: str) -> tuple[int, int] | None:
-    normalized = label.strip().replace("歳", "")
+    normalized = label.strip().removeprefix("（再掲）").replace("歳", "")
     under = re.fullmatch(r"(\d{1,3})未満", normalized)
     if under:
         upper = int(under.group(1)) - 1

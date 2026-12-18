@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import math
+import sys
 from bisect import bisect_left, bisect_right
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener
 
-from pydantic import Field, StringConstraints, TypeAdapter, model_validator
+from pydantic import AwareDatetime, Field, StringConstraints, TypeAdapter, model_validator
 
 from sheltersim.region.additional_providers import (
     _contains_embedded_credentials,
@@ -27,7 +28,6 @@ from sheltersim.region.population import (
     age_bands_from_observations,
     household_mix_from_observations,
 )
-from sheltersim.region.providers import EStatProvider
 
 Code = Annotated[str, StringConstraints(pattern=r"^[0-9]{5}$")]
 SourceId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")]
@@ -60,6 +60,29 @@ class Source(RegionModel):
         return self
 
 
+class EStatCheck(RegionModel):
+    government_statistics_code: str = Field(pattern=r"^[0-9]{8}$")
+    survey_month: str = Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    area_label: str
+    applicability: str
+    unit: Literal["人", "世帯"]
+    labels: dict[str, str]
+    total: str
+    excluded: tuple[str, ...] = ()
+    references: dict[str, int]
+
+    @model_validator(mode="after")
+    def reference_codes(self):
+        if (
+            self.total not in self.references
+            or len(self.references) < 2
+            or not set(self.references) | set(self.excluded) <= self.labels.keys()
+            or self.total in self.excluded
+        ):
+            raise ValueError("provide a total and a representative cell from the official table")
+        return self
+
+
 class EStatTable(RegionModel):
     source: Source
     axis: Literal["age", "household"]
@@ -69,6 +92,14 @@ class EStatTable(RegionModel):
     dimension: str = Field(pattern=r"^(tab|cat\d{2})$")
     categories: dict[str, str] = Field(default_factory=dict)
     observations_file: Path | None = None
+    check: EStatCheck | None = None
+
+
+class EStatReceipt(RegionModel):
+    schema_version: Literal[1]
+    municipality_code: Code
+    retrieved_at: AwareDatetime
+    tables: dict[str, tuple[StatisticalObservation, ...]]
 
 
 class SnapshotInput(RegionModel):
@@ -193,24 +224,24 @@ def add_source(sources: dict, source: Source, content_hash: str, **details) -> N
         raise ValueError(f"conflicting definitions for {source.id}")
 
 
-def population_data(table: EStatTable, code: str, root: Path, sources: dict) -> dict:
+def population_data(
+    table: EStatTable, code: str, root: Path, sources: dict, receipt: EStatReceipt | None = None
+) -> dict:
     if table.area_code != code:
         raise ValueError(f"{code}: e-Stat area code must identify the configured municipality")
-    if table.observations_file is not None:
+    if receipt is not None:
+        if receipt.municipality_code != code or table.table_id not in receipt.tables:
+            raise ValueError(f"{code}: population receipt does not match the recipe")
+        rows = [row.model_dump(mode="json") for row in receipt.tables[table.table_id]]
+        digest = hashlib.sha256(
+            encode(sorted(rows, key=lambda row: row["category_codes"].get(table.dimension, "")))
+        ).hexdigest()
+    elif table.observations_file is not None and table.check is None:
         raw = read_snapshot(root / table.observations_file)
         rows = json.loads(raw)
         digest = hashlib.sha256(raw).hexdigest()
     else:
-        provider = EStatProvider()
-        if not provider.app_id:
-            raise ValueError(f"{code}: ESTAT_APP_ID or observations_file is required")
-        rows = provider.fetch_table(
-            table.table_id,
-            table.area_code,
-            period_code=table.period_code,
-            category_codes=table.categories,
-        )
-        digest = rows[0]["content_sha256"] if rows else ""
+        raise ValueError(f"{code}: validated population observations are required")
     if not isinstance(rows, (list, tuple)) or not 1 <= len(rows) <= 1000:
         raise ValueError(f"{code}: e-Stat returned no usable rows or exceeded the limit")
     observations = tuple(
@@ -225,6 +256,42 @@ def population_data(table: EStatTable, code: str, root: Path, sources: dict) -> 
         for row in observations
     ):
         raise ValueError(f"{code}: e-Stat table, area, period or category differs from the recipe")
+    details = {}
+    if table.check is not None:
+        check = table.check
+        by_code = {row.category_codes.get(table.dimension): row for row in observations}
+        if (
+            len(by_code) != len(observations)
+            or by_code.keys() != check.labels.keys()
+            or any(
+                row.area_label != check.area_label
+                or row.unit != check.unit
+                or row.category_labels.get(table.dimension) != check.labels[key]
+                or row.category_codes.keys() != set(table.categories) | {table.dimension}
+                or not 0 <= row.value <= 1_000_000_000
+                or not row.value.is_integer()
+                for key, row in by_code.items()
+            )
+        ):
+            raise ValueError(f"{code}: e-Stat classes, municipality, units or counts differ")
+        if any(by_code[key].value != value for key, value in check.references.items()):
+            raise ValueError(f"{code}: e-Stat official reference cells differ")
+        parts = tuple(row for key, row in sorted(by_code.items()) if key != check.total)
+        if sum(row.value for row in parts) != by_code[check.total].value:
+            raise ValueError(f"{code}: e-Stat classes do not reconcile to the published total")
+        observations = tuple(
+            row for row in parts if row.category_codes[table.dimension] not in check.excluded
+        )
+        details = {
+            "axis": table.axis,
+            "government_statistics_code": check.government_statistics_code,
+            "survey_month": check.survey_month,
+            "retrieved_at": receipt.retrieved_at.isoformat(),
+            "applicability": check.applicability,
+            "dimension": table.dimension,
+            "categories": table.categories,
+            "excluded_classes": {key: check.labels[key] for key in check.excluded},
+        }
     add_source(
         sources,
         table.source,
@@ -232,6 +299,7 @@ def population_data(table: EStatTable, code: str, root: Path, sources: dict) -> 
         table_id=table.table_id,
         area_code=table.area_code,
         period_code=table.period_code,
+        **details,
     )
     if table.axis == "age":
         bands = age_bands_from_observations(observations, dimension_id=table.dimension)
@@ -430,19 +498,55 @@ def elevation_data(config: ElevationRecipe, root: Path, candidates: dict, source
     return results
 
 
+def verified_population(
+    tables: tuple[EStatTable, ...], code: str, receipt: EStatReceipt
+) -> tuple[dict, dict]:
+    """Validate the complete municipality before any source or weight can be applied."""
+    if (
+        {table.axis for table in tables} != {"age", "household"}
+        or {table.table_id for table in tables} != receipt.tables.keys()
+        or any(table.check is None for table in tables)
+    ):
+        raise ValueError(f"{code}: a verified receipt must contain both configured tables")
+    sources: dict = {}
+    population: dict = {}
+    for table in tables:
+        population.update(population_data(table, code, Path("."), sources, receipt))
+    return population, sources
+
+
+def population_for_region(region: RegionRecipe, code: str, root: Path) -> tuple[dict, dict]:
+    if any(table.check is not None for table in region.population):
+        try:
+            files = {table.observations_file for table in region.population}
+            if len(files) != 1 or None in files:
+                raise ValueError("both axes must use the same municipality receipt")
+            receipt = EStatReceipt.model_validate_json(read_snapshot(root / files.pop()))
+            return verified_population(region.population, code, receipt)
+        except (OSError, ValueError):
+            print(
+                f"{code}: verified population unavailable; using synthetic defaults",
+                file=sys.stderr,
+            )
+            return {}, {}
+
+    sources: dict = {}
+    population: dict = {}
+    for table in region.population:
+        values = population_data(table, code, root, sources)
+        if population.keys() & values.keys():
+            raise ValueError(f"{code}: duplicate population axis")
+        population.update(values)
+    return population, sources
+
+
 def prepare_open_data(recipe_path: Path, shelters: dict) -> dict:
     """Build all configured municipalities before writing any public assets."""
     recipe = Recipe.model_validate_json(read_snapshot(recipe_path))
     output = {}
     retrieved_at = datetime.now(UTC).isoformat()
     for code, region in sorted(recipe.regions.items()):
-        sources: dict = {}
-        population: dict = {}
-        for table in region.population:
-            values = population_data(table, code, recipe_path.parent, sources)
-            if population.keys() & values.keys():
-                raise ValueError(f"{code}: duplicate population axis")
-            population.update(values)
+        population, sources = population_for_region(region, code, recipe_path.parent)
         base = shelters["rows"].get(code, {})
         rows = [dict(zip(base["columns"], row, strict=True)) for row in base.get("rows", [])]
         candidates = {

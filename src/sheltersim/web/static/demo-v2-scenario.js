@@ -205,7 +205,20 @@
     rows.replaceChildren();
     if (data?.age_bands || data?.household_mix) {
       const used = [data.age_bands && "年齢階級", data.household_mix && "世帯人数"].filter(Boolean);
-      rows.append(el("p", `国勢調査の${used.join("・")}を合成人口の生成に使用しました。`));
+      const statistics = research.sources.filter((source) => source.survey_month && source.axis);
+      const months = [...new Set(statistics.map((source) => source.survey_month))].sort();
+      const period = months.length ? `（${months.join("、")}）` : "";
+      rows.append(el("p", `自治体の公表統計${period}の${used.join("・")}を、合成した避難者の構成の参考にしました。`));
+      for (const source of statistics) {
+        const credit = el("p", source.license_note);
+        const link = el("a", source.title);
+        link.href = source.url;
+        credit.append(" ", link);
+        rows.append(credit);
+      }
+    } else if (window.HinanjoBrowserApi) {
+      panel.hidden = false;
+      rows.append(el("p", "このシナリオの年齢・世帯人数は、合成人口の既定値で生成しました。"));
     }
     if (!current) {
       if (shelters.length) rows.append(el("p", "施設を選ぶと所在地のハザードと標高を確認できます。"));

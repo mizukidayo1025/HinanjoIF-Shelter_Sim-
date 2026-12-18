@@ -157,8 +157,16 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
         message: "選択災害の施設地点別ハザードを公開スナップショットから取得しました。",
       });
     }
-        if (regional.population.age_bands || regional.population.household_mix) {
+    if (regional.population.age_bands || regional.population.household_mix) {
       doc.unknowns = doc.unknowns.filter((note) => !note.startsWith("統計APIのアプリケーションID"));
+      doc.provider_statuses = doc.provider_statuses.filter((status) => status.data_kind !== "population");
+      doc.provider_statuses.push({
+        data_kind: "population", status: "available", source_id: null,
+        record_count: (regional.population.age_bands?.length ?? 0)
+          + Object.keys(regional.population.household_mix?.size_weights ?? {}).length,
+        applicability: "municipal census distributions for synthetic evacuees",
+        message: "配信済みの自治体人口統計を合成人口の生成に使用しました。",
+      });
     }
   } else if (selectedId) {
     doc.open_data = { schema_version: 1, selected_shelter_id: selectedId };

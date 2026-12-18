@@ -5,7 +5,6 @@ import os
 import re
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, build_opener
@@ -62,30 +61,29 @@ def main():
         return 1
     if measure("getStatsList", params, app_id) is None:
         return 1
-    def inspect(table_id):
-        doc = measure("getMetaInfo", {"statsDataId": table_id}, app_id)
-        if not doc:
-            return
-        meta = doc["METADATA_INF"]
-        title = meta["TABLE_INF"].get("TITLE", {}).get("$", "")
-        print("TITLE", table_id, title)
-        classes = meta["CLASS_INF"]["CLASS_OBJ"]
-        if "年齢" in title and "市区町村" in title and "人口" in title:
-            print("META", json.dumps(meta["TABLE_INF"], ensure_ascii=False))
-            for axis in classes:
-                choices = axis["CLASS"]
-                if axis["@id"] == "area":
-                    choices = [row for row in choices if row["@code"] in {"13107", "14100", "14101"}]
-                print("CLASS", table_id, axis["@id"], json.dumps(choices, ensure_ascii=False))
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        list(executor.map(inspect, (f"{i:010d}" for i in range(3445083, 3445102))))
-    for table_id, params in (
-        ("0003445080", {"cdTab": "2020_16", "cdCat02": "0"}),
-        ("0003445078", {"cdTab": "2020_01", "cdCat01": "0"}),
-    ):
-        doc = measure("getStatsData", {"statsDataId": table_id, "cdArea": "13107,14100", "cdTime": "2020000000"} | params, app_id)
-        if doc:
-            print("REFERENCE", table_id, json.dumps(doc["STATISTICAL_DATA"]["DATA_INF"]["VALUE"], ensure_ascii=False))
+    table_id = "0003445097"
+    doc = measure("getStatsData", {"statsDataId": table_id, "cdArea": "13107,14100", "cdTime": "2020000000"}, app_id)
+    if doc is None:
+        return 1
+    table = doc["STATISTICAL_DATA"]
+    print("META", json.dumps(table["TABLE_INF"], ensure_ascii=False))
+    totals = {}
+    for axis in table["CLASS_INF"]["CLASS_OBJ"]:
+        choices = axis["CLASS"]
+        if not isinstance(choices, list):
+            choices = [choices]
+        if axis["@id"] == "area":
+            choices = [row for row in choices if row["@code"] in {"13107", "14100", "14101"}]
+        if axis["@id"] == "cat01" or len(choices) < 10:
+            for choice in choices:
+                if choice["@name"] in ("総数", "国籍総数", "男女総数"):
+                    totals[axis["@id"]] = choice["@code"]
+        print("CLASS", axis["@id"], json.dumps(choices, ensure_ascii=False))
+    rows = table["DATA_INF"]["VALUE"]
+    for axis, code in totals.items():
+        if len({row.get("@" + axis) for row in rows}) < 10:
+            rows = [row for row in rows if row.get("@" + axis) == code]
+    print("CELLS", table_id, json.dumps(rows, ensure_ascii=False))
     return 0
 
 

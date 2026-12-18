@@ -1,0 +1,23 @@
+name: e-Stat 疎通確認
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/region-open-data-preview]
+    paths:
+      - .github/workflows/estat-check.yml
+      - scripts/probe_estat.py
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: e-Stat APIの応答を計測
+        env:
+          ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}
+        run: python3 scripts/probe_estat.py

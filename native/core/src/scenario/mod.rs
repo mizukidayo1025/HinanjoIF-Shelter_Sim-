@@ -13,4 +13,5 @@ pub mod request;
 pub mod service_capacity;
 pub mod text;
 
+mod outages;
 mod regional;

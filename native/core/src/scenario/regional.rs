@@ -35,9 +35,13 @@ struct PublishedHouseholdMix {
 #[derive(Deserialize)]
 pub(crate) struct PublishedFacility {
     pub(crate) source_id: String,
+    #[serde(default)]
+    pub(crate) value_sources: BTreeMap<String, String>,
     pub(crate) capacity: Option<i64>,
     pub(crate) gross_area_m2: Option<f64>,
+    pub(crate) usable_sleeping_area_m2: Option<f64>,
     pub(crate) accessible_toilet_count: Option<i64>,
+    pub(crate) water_station_count: Option<i64>,
     pub(crate) water_ml: Option<i64>,
     pub(crate) food_meal_units: Option<i64>,
 }
@@ -91,8 +95,10 @@ impl RegionalInputs {
         }
         if let Some(facility) = inputs.facility() {
             if !known(&facility.source_id)
+                || facility.value_sources.values().any(|id| !known(id))
+                || facility.water_station_count.is_some_and(|n| !(1..=100).contains(&n))
                 || facility.capacity.is_some_and(|n| !(1..=100_000).contains(&n))
-                || facility.gross_area_m2.is_some_and(|n| !(n > 0.0 && n <= 100_000.0))
+                || [facility.gross_area_m2, facility.usable_sleeping_area_m2].into_iter().flatten().any(|n| !(n > 0.0 && n <= 100_000.0))
                 || facility.accessible_toilet_count.is_some_and(|n| !(0..=20).contains(&n))
                 || [facility.water_ml, facility.food_meal_units].into_iter().flatten().any(|n| !(0..=1_000_000_000).contains(&n))
             {
@@ -122,5 +128,12 @@ impl RegionalInputs {
             size_weights: mix.size_weights.iter().map(|(&size, &weight)| (size, weight)).collect(),
             source_ids: mix.source_ids.clone(),
         });
+    }
+}
+
+
+impl PublishedFacility {
+    pub(crate) fn source_for(&self, key: &str) -> &str {
+        self.value_sources.get(key).unwrap_or(&self.source_id)
     }
 }

@@ -9,7 +9,9 @@
   const {
     stopPlayback, clearRunView, refreshRuns, refreshRun, invalidateIntervention, resetChat,
   } = app.later;
+  let regionalChoice = null;
   function newScenario() {
+    regionalChoice = null;
     clearTimeout(state.poll);
     stopPlayback();
     state.scope++;
@@ -34,6 +36,11 @@
   }
   function invalidateScenario() {
     state.inputVersion++;
+    if (regionalChoice && regionalChoice.name !== $("municipality").value.trim()) {
+      regionalChoice = null;
+      $("scenario-outage-kind").value = "";
+      refreshOutageTargets();
+    }
     state.preview = null;
     $("scenario-check").checked = false;
     $("scenario-check").disabled = true;
@@ -45,6 +52,23 @@
       el("p", "入力が変更されました。再プレビューしてください。", "muted"),
     );
   }
+  const outageForm = $("scenario-outages");
+  outageForm.hidden = !window.HinanjoBrowserApi;
+  let outageFacilities = [];
+  function refreshOutageTargets() {
+    const kind = $("scenario-outage-kind").value;
+    const target = $("scenario-outage-target");
+    const selected = target.value;
+    const eligible = outageFacilities.filter((item) => kind && (kind !== "water_outage" || item.kind === "water_station"));
+    target.replaceChildren(new Option("プレビューした設備を選択", ""), ...eligible.map((item) => new Option(item.id, item.id)));
+    if (eligible.some((item) => item.id === selected)) target.value = selected;
+    for (const id of ["scenario-outage-target", "scenario-outage-start", "scenario-outage-end"]) {
+      $(id).disabled = !kind;
+      $(id).required = Boolean(kind);
+    }
+  }
+  $("scenario-outage-kind").addEventListener("change", refreshOutageTargets);
+  refreshOutageTargets();
   function scenarioRequest() {
     const req = {},
       origins = {};
@@ -87,6 +111,19 @@
       };
       origins.operational_conditions = "user";
     }
+    const outageKind = $("scenario-outage-kind").value;
+    if (!outageForm.hidden && outageKind) {
+      req.operational_conditions ??= {};
+      const outage = {
+        kind: outageKind,
+        facility_id: $("scenario-outage-target").value,
+        start_minute: Number($("scenario-outage-start").value),
+        end_minute: Number($("scenario-outage-end").value),
+      };
+      if (outageKind === "facility_outage") outage.units_out = 1;
+      req.operational_conditions.scheduled = [outage];
+      origins.operational_conditions = "user";
+    }
     req.field_origins = origins;
     return req;
   }
@@ -94,10 +131,16 @@
   // is read only with the API on, by the AI (its fieldset is disabled while off, and its value
   // is then not sent at all): the text with the form's basic conditions is read first, and its
   // request completed by the form's fields, which win.
-  async function previewScenario(selection = null, municipalityCode = null) {
+  async function previewScenario(selection, municipalityCode = null) {
     if (!$("scenario-form").reportValidity()) return;
     const version = state.inputVersion;
+    const sequence = state.previewSequence = (state.previewSequence ?? 0) + 1;
+    const current = () => version === state.inputVersion && sequence === state.previewSequence;
     let req = scenarioRequest();
+    if (selection === undefined && regionalChoice?.name === req.municipality) {
+      selection = regionalChoice.id;
+      municipalityCode ??= regionalChoice.code;
+    }
     if (municipalityCode) req.municipality_code = municipalityCode;
     const text = state.llm?.on === true ? $("scenario-text").value.trim() : "";
     await ensureProject(ownProject());
@@ -113,8 +156,7 @@
       const extracted = await api(`${ownBase()}/scenario-preview`, {
         text: `${text}\n入力欄の指定: ${hints}`,
       });
-      if (version !== state.inputVersion)
-        throw new Error("入力が変更されました。再プレビューしてください。");
+      if (!current()) return;
       if (!extracted.request)
         throw new Error(
           `文章を読み取れませんでした（不足項目：${(extracted.missing_fields || []).join("、")}）。`,
@@ -128,13 +170,20 @@
         },
       };
     }
-    const result = await api(`${ownBase()}/scenario-preview`, {
-      text, request: req, ...(selection ? { selected_shelter_id: selection } : {}),
-    });
-    if (version !== state.inputVersion)
-      throw new Error(
-        "入力が変更されました。最新の条件で再プレビューしてください。",
-      );
+    let result;
+    try {
+      result = await api(`${ownBase()}/scenario-preview`, {
+        text, request: req, ...(selection ? { selected_shelter_id: selection } : {}),
+      });
+    } catch (error) {
+      if (current()) throw error;
+      return;
+    }
+    if (!current()) return;
+    regionalChoice = {
+      name: req.municipality, id: result.research?.open_data?.selected_shelter_id ?? null,
+      code: result.research?.open_data?.municipality_code ?? result.research?.shelter_register?.resolved_municipality_code,
+    };
     state.preview = result;
     renderPreview();
   }
@@ -163,6 +212,8 @@
           /* Preserve as text only. */
         }
       }
+      const metadata = [row.edition, row.geographic_scope, row.indicator, row.scenario, row.observed_on, row.retrieved_on, row.license_note].filter(Boolean);
+      if (metadata.length) card.append(el("p", metadata.join(" ／ ")));
       if (row.value !== undefined) card.append(el("pre", json(row.value)));
       box.append(card);
     }
@@ -198,7 +249,15 @@
     const select = $("regional-shelter");
     const panel = $("regional-preview");
     panel.hidden = !data && shelters.length === 0;
-    select.replaceChildren(new Option("標準の合成施設", ""), ...shelters.map((item) => new Option(item.name, item.id)));
+    const names = new Map();
+    for (const shelter of shelters) names.set(shelter.name, (names.get(shelter.name) ?? 0) + 1);
+    select.replaceChildren(new Option("標準の合成施設", ""), ...shelters.map((item) => {
+      const designation = item.emergency_place_ids?.length ? "（指定緊急避難場所を兼ねる）" : "";
+      const address = names.get(item.name) > 1 ? `（${item.address ?? item.id}）` : "";
+      return new Option(`${item.name}${designation}${address}`, item.id);
+    }));
+    outageFacilities = preview.scenario?.facilities ?? [];
+    refreshOutageTargets();
     select.value = selected;
     $("regional-refresh").disabled = true;
     const rows = $("regional-evidence");
@@ -220,40 +279,91 @@
       panel.hidden = false;
       rows.append(el("p", "このシナリオの年齢・世帯人数は、合成人口の既定値で生成しました。"));
     }
+    const emergency = research?.emergency_places ?? [];
+    if (emergency.length) {
+      const list = el("details");
+      const other = emergency.filter((place) => !place.shelter_id);
+      list.append(el("summary", `指定緊急避難場所の資料 ${emergency.length}件`));
+      for (const place of other) {
+        const hazards = place.designation_hazards?.join("、");
+        list.append(el("p", `${place.name} ${place.address ?? ""}${place.same_address_reported ? "（同一住所の避難所あり・施設ID未照合）" : ""}${hazards ? ` ／ 指定対象 ${hazards}` : ""}`));
+      }
+      rows.append(list);
+    }
     if (!current) {
       if (shelters.length) rows.append(el("p", "施設を選ぶと所在地のハザードと標高を確認できます。"));
       return;
     }
+    if (current.address) rows.append(el("p", current.address));
+    if (current.latitude != null && current.longitude != null) {
+      rows.append(el("p", `施設座標（WGS84） ${current.latitude}, ${current.longitude}`));
+    }
     const facts = data?.facility_values?.[current.id] ?? {};
-    const units = { gross_area_m2: ["公表延床面積", " m²"], capacity: ["公表収容人数", "人"], accessible_toilet_count: ["公表車いす対応トイレ", "基"], water_ml: ["公表飲料水備蓄", " mL"], food_meal_units: ["公表食料備蓄", "食"] };
+    const units = { gross_area_m2: ["公表延床面積", " m²"], usable_sleeping_area_m2: ["公表就寝用面積", " m²"], capacity: ["公表収容人数", "人"], accessible_toilet_count: ["公表車いす対応トイレ", "基"], water_station_count: ["公表給水設備", "基"], water_ml: ["公表飲料水備蓄", " mL"], food_meal_units: ["公表食料備蓄", "食"] };
     const observed = new Set((preview.facility_design?.observations ?? [])
       .filter((item) => item.basis === "published").map((item) => item.subject));
-    const stockAdopted = preview.scenario?.initial_stock?.source_ids?.includes(facts.source_id);
+    const adoptedStockSources = preview.scenario?.initial_stock?.source_ids ?? [];
+    const stockSource = (key) => facts.value_sources?.[key] ?? facts.source_id;
     const applied = {
       gross_area_m2: observed.has("facility_gross_area_m2"),
+      usable_sleeping_area_m2: observed.has("usable_sleeping_area_m2"),
       capacity: observed.has("facility_published_capacity"),
       accessible_toilet_count: observed.has("accessible_toilet_count"),
-      water_ml: stockAdopted, food_meal_units: stockAdopted,
+      water_station_count: observed.has("water_station_count"),
+      water_ml: adoptedStockSources.includes(stockSource("water_ml")), food_meal_units: adoptedStockSources.includes(stockSource("food_meal_units")),
     };
     for (const [key, [label, unit]] of Object.entries(units)) {
       if (facts[key] !== undefined) {
-        rows.append(el("p", `${label} ${num(facts[key])}${unit}（${applied[key] ? "計算に使用" : "参照"}）`));
+        const source = research.sources.find((item) => item.id === stockSource(key));
+        const asOf = source?.observed_on ? `、基準日 ${source.observed_on}` : "";
+        rows.append(el("p", `${label} ${num(facts[key])}${unit}（${applied[key] ? "計算に使用" : "参照"}${asOf}）`));
+      } else {
+        rows.append(el("p", `${label} 未確認`));
       }
     }
     if ((facts.water_ml === undefined) !== (facts.food_meal_units === undefined)) {
       rows.append(el("p", "水と食料の両方を確認できないため、公表備蓄は初期在庫に採用していません。"));
     }
+    const model = preview.scenario;
+    const planning = preview.facility_design?.assumptions?.find((row) => row.subject === "planning_occupancy_density")?.value;
+    if (planning) {
+      rows.append(el("p", `合成平面での参考容量 ${num(planning.area_based_capacity)}人（就寝用の面積 ${num(planning.sleeping_usable_area_m2)} m²、1人あたり ${planning.area_density_m2_per_person} m²）／計算に使う容量 ${num(planning.capacity_used)}人`));
+      if (facts.usable_sleeping_area_m2 != null) {
+        rows.append(el("p", `公表就寝用面積での参考容量 ${Math.floor(facts.usable_sleeping_area_m2 / planning.area_density_m2_per_person)}人`));
+      }
+    }
+    const basis = (key, observed) => observed ? "公表値" : preview.request?.field_origins?.[key] === "user" ? "利用者入力" : "モデルの仮定";
+    const water = model?.facilities?.filter((item) => item.kind === "water_station").length ?? 0;
+    const toilets = model?.facilities?.filter((item) => item.id.startsWith("accessible_toilet_")).length ?? 0;
+    const stock = model?.initial_stock;
+    rows.append(el("p", `モデルの車いす対応トイレ ${toilets}基（${basis("accessible_toilet_count", applied.accessible_toilet_count)}）`));
+    rows.append(el("p", `モデルの給水設備 ${water}基（${basis("water_station_count", applied.water_station_count)}）`));
+    if (stock) {
+      const stockBasis = (key) => applied[key] ? "公表値" : preview.request?.operational_conditions?.initial_resources?.status === "entered" ? "利用者入力" : "モデルの仮定";
+      rows.append(el("p", `初期飲料水 ${num(stock.water_ml / 1000)} L（${stockBasis("water_ml")}）、初期食料 ${num(stock.food_meal_units)}食（${stockBasis("food_meal_units")}）`));
+    }
     const elevation = data?.elevation?.[current.id];
-    rows.append(el("p", elevation ? `施設地点の地盤標高 ${num(elevation.metres)} m（${elevation.resolution}）` : "施設地点の標高データは確認できませんでした。"));
+    rows.append(el("p", elevation ? `施設地点の地盤標高 ${num(elevation.metres)} m（${elevation.resolution ?? "解像度未確認"}）` : "施設地点の標高データは確認できませんでした。"));
     const labels = { flood: "洪水", inland_flood: "内水氾濫", tsunami: "津波", storm_surge: "高潮", landslide: "土砂災害", earthquake: "地震" };
     const matching = (data?.hazards ?? []).filter((item) => item.facility_id === current.id);
     for (const item of matching) {
-      const title = research.sources.find((source) => source.id === item.source_id)?.title ?? item.source_id;
-      const result = item.status === "intersects" ? item.categories.join("、") : "収録された区域との交差を確認できませんでした（安全性は未確認）";
-      rows.append(el("p", `${labels[item.kind]}（${title}） ${result}`));
+      const source = research.sources.find((record) => record.id === item.source_id);
+      const description = [source?.title ?? item.source_id, source?.indicator, source?.scenario].filter(Boolean).join("／");
+      const results = {
+        intersects: `区域に該当 ${item.categories.join("、")}`,
+        boundary: `区域の境界 ${item.categories.join("、")}`,
+        no_intersection: "資料の対象範囲内・収録区域に該当なし",
+        outside_coverage: "資料の対象範囲外",
+        coverage_unknown: "収録区域に交差なし・資料対象範囲は未確認",
+        unverified: "施設地点を未確認",
+      };
+      rows.append(el("p", `${labels[item.kind]}（${description}） ${results[item.status] ?? "照合状況未確認"}`));
     }
     for (const kind of data?.expected_hazards ?? []) {
-      if (!matching.some((item) => item.kind === kind)) rows.append(el("p", `${labels[kind]}の施設地点データは未取得です。`));
+      if (!matching.some((item) => item.kind === kind)) {
+        const failed = data.unavailable_hazards?.includes(kind);
+        rows.append(el("p", `${labels[kind]}の施設地点データは${failed ? "読み込みに失敗しました" : "未整備または未確認です"}。`));
+      }
     }
     if (!data?.expected_hazards?.length) rows.append(el("p", "この施設のハザード照合データは未取得です。"));
   }
@@ -268,6 +378,10 @@
   $("regional-refresh").addEventListener("click", async () => {
     const selected = $("regional-shelter").value;
     const code = state.preview?.request?.municipality_code;
+    if (regionalChoice?.id !== (selected || null)) {
+      $("scenario-outage-kind").value = "";
+      refreshOutageTargets();
+    }
     invalidateScenario();
     try {
       await previewScenario(selected || null, code);

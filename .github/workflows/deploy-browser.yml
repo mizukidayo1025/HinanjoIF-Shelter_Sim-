@@ -150,7 +150,7 @@ jobs:
             --bundle "$RUNNER_TEMP/samples/sample.shelterproj" \
             --bundle "$RUNNER_TEMP/samples/sample-2.shelterproj" \
             --bundle "$RUNNER_TEMP/samples/sample-3.shelterproj" \
-            --fetch-shelters --region-data deploy/region-data/census-2020.json > "$RUNNER_TEMP/site-build.json"
+            --fetch-shelters --region-data deploy/region-data/regional.json > "$RUNNER_TEMP/site-build.json"
           cat "$RUNNER_TEMP/site-build.json"
           # The site says it is this commit, with no tracked file changed (/version.json, #563).
           python - "$RUNNER_TEMP/site/version.json" "$GITHUB_SHA" <<'PY'

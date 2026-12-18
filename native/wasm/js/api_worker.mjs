@@ -199,6 +199,7 @@ async function start(examplesUrl) {
     branchLock,
     scenario: {
       shelterIndex, shelterRows,
+      staticLookup: true,
       regionData: (request, index, fold) => index.regional_data === true
         ? loadRegionData(request, index, fold)
         : Promise.resolve(null),

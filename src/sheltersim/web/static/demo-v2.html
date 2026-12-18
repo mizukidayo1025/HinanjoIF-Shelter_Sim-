@@ -283,6 +283,20 @@
                   食料・水は初期在庫です。1日あたりの供給量や施設数からは推定しません。一般トイレ数は生成仮定としてプレビューに表示します。
                 </p>
               </details>
+              <details id="scenario-outages" hidden>
+                <summary>訓練で設定する設備停止</summary>
+                <div class="form-grid">
+                  <label>停止の種類<select id="scenario-outage-kind">
+                    <option value="">設定なし</option>
+                    <option value="facility_outage">設備停止</option>
+                    <option value="water_outage">給水設備の断水</option>
+                    <option value="power_outage">指定設備への電源供給停止</option>
+                  </select></label>
+                  <label>対象設備<select id="scenario-outage-target"></select></label>
+                  <label>開始（分）<input id="scenario-outage-start" type="number" min="0" step="1"></label>
+                  <label>復旧（分）<input id="scenario-outage-end" type="number" min="1" step="1"></label>
+                </div>
+              </details>
               <h3>文章から条件を読み取る（AI）</h3>
               <fieldset class="needs-api" data-needs-api>
                 <p class="fine">

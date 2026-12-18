@@ -202,3 +202,155 @@ def test_missing_or_invalid_receipt_leaves_both_axes_at_defaults(tmp_path, censu
     del data["tables"]["0003445278"]
     path.write_text(json.dumps(data), encoding="utf-8")
     assert population_for_region(region, "13107", tmp_path) == ({}, {})
+
+
+def test_coverage_is_independent_from_hazard_polygons(tmp_path):
+    from sheltersim.region.open_data import HazardLayer, hazard_data
+
+    def polygon(left, right):
+        return {
+            "type": "Feature",
+            "properties": {"level": 2, "phenomenon": 1},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[left, 0], [right, 0], [right, 4], [left, 4], [left, 0]]],
+            },
+        }
+
+    for file, features in (("hazard", [polygon(1, 3)]), ("coverage", [polygon(0, 4)])):
+        (tmp_path / f"{file}.json").write_text(
+            json.dumps({"type": "FeatureCollection", "features": features}), encoding="utf-8"
+        )
+    config = HazardLayer.model_validate(
+        {
+            "source": source("TEST-LANDSLIDE"),
+            "kind": "landslide",
+            "file": "hazard.json",
+            "category_field": "level",
+            "categories": {"2": "特別警戒区域"},
+            "detail_field": "phenomenon",
+            "details": {"1": "急傾斜地の崩壊"},
+            "coverage_file": "coverage.json",
+        }
+    )
+    points = {
+        key: {"longitude": lng, "latitude": 2}
+        for key, lng in [
+            ("inside", 2),
+            ("edge", 3),
+            ("clear", 3.5),
+            ("outside", 5),
+            ("unknown", None),
+        ]
+    }
+    rows = hazard_data(config, tmp_path, points, {}, "13107")
+    assert {row["facility_id"]: row["status"] for row in rows} == {
+        "inside": "intersects",
+        "edge": "boundary",
+        "clear": "no_intersection",
+        "outside": "outside_coverage",
+        "unknown": "unverified",
+    }
+    assert rows[0]["categories"] == ["特別警戒区域・急傾斜地の崩壊"]
+    rows = hazard_data(
+        config.model_copy(update={"coverage_file": None}), tmp_path, points, {}, "13107"
+    )
+    assert rows[2]["status"] == "coverage_unknown"
+
+
+def test_municipal_conditions_need_a_unique_verified_crosswalk(tmp_path):
+    from sheltersim.region.open_data import MunicipalList, municipal_facilities
+
+    (tmp_path / "facility.csv").write_text(
+        "id,name,address,lat,lon,water,food,stations\nofficial,防災館,住所1,35.7,139.8,,100,2\n",
+        encoding="utf-8",
+    )
+    town = MunicipalList.model_validate(
+        {
+            "source": source("TEST-TOWN-INVENTORY"),
+            "file": "facility.csv",
+            "conditions_only": True,
+            "columns": {
+                "id": "id",
+                "name": "name",
+                "address": "address",
+                "latitude": "lat",
+                "longitude": "lon",
+                "water_ml": "water",
+                "food_meal_units": "food",
+                "water_station_count": "stations",
+            },
+        }
+    )
+    match = {"name": "防災館", "address": "住所1", "latitude": 35.7, "longitude": 139.8}
+    with pytest.raises(ValueError, match="unique verified match"):
+        municipal_facilities(town, tmp_path, {"A": match.copy(), "B": match.copy()}, {})
+    candidates = {"A": match.copy(), "B": match | {"address": "住所2"}}
+    municipal_facilities(town, tmp_path, candidates, {})
+    assert candidates["A"]["values"] == {"food_meal_units": 100, "water_station_count": 2}
+    assert candidates["A"]["value_sources"]["food_meal_units"] == "TEST-TOWN-INVENTORY"
+    assert "values" not in candidates["B"]
+
+
+def test_point_receipt_does_not_follow_an_id_when_its_location_changes(tmp_path):
+    from sheltersim.region.open_data import HazardLayer, hazard_data
+
+    layer = HazardLayer.model_validate(
+        {
+            "kind": "flood",
+            "source": source("TEST-HASH"),
+            "format": "facility_observations",
+            "file": "receipt.json",
+        }
+    )
+    (tmp_path / "receipt.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "municipality_code": "13107",
+                "kind": "flood",
+                "source_id": "TEST-HASH",
+                "content_sha256": "a" * 64,
+                "observations": {
+                    "GSI-A": {
+                        "longitude": 139.8,
+                        "latitude": 35.7,
+                        "status": "intersects",
+                        "categories": ["1 m"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    sources = {}
+    [row] = hazard_data(
+        layer, tmp_path, {"GSI-A": {"longitude": 139.81, "latitude": 35.7}}, sources, "13107"
+    )
+    assert row["status"] == "unverified"
+    assert row["categories"] == []
+    assert sources["TEST-HASH"]["content_sha256"] == "a" * 64
+    assert len(sources["TEST-HASH"]["point_receipt_sha256"]) == 64
+
+
+def test_dem_missing_value_and_changed_point_stay_unconfirmed(tmp_path):
+    from sheltersim.region.open_data import ElevationRecipe, elevation_data
+
+    records = {
+        "GSI-A": {"latitude": 35.7, "longitude": 139.8, "elevation": "-----"},
+        "GSI-B": {"latitude": 35.7, "longitude": 139.8, "elevation": 2},
+        "GSI-C": {"latitude": 35.7, "longitude": 139.8, "elevation": -0.4},
+    }
+    (tmp_path / "dem.json").write_text(json.dumps(records), encoding="utf-8")
+    recipe = ElevationRecipe.model_validate(
+        {
+            "source": source("TEST-DEM"),
+            "observations_file": "dem.json",
+            "skip_changed_locations": True,
+        }
+    )
+    points = {key: {"latitude": 35.7, "longitude": 139.8} for key in records}
+    points["GSI-B"]["longitude"] = 139.81
+    assert elevation_data(recipe, tmp_path, points, {}) == {
+        "GSI-C": {"metres": -0.4, "resolution": None, "source_id": "TEST-DEM"}
+    }

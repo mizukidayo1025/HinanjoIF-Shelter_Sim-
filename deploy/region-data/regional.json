@@ -1,0 +1,151 @@
+{
+  "population_recipe": "census-2020.json",
+  "regions": {
+    "13107": {
+      "name": "東京都墨田区",
+      "emergency_places": {
+        "source": {
+          "id": "GSI-EMERGENCY-20261218",
+          "title": "国土地理院 指定緊急避難場所",
+          "publisher": "国土地理院",
+          "url": "https://hinanmap.gsi.go.jp/hinanjocp/defaultFtpData/csv/mergeFromCity_2.csv",
+          "edition": "2026-12-18取得",
+          "retrieved_on": "2026-12-18",
+          "upstream_sha256": "28d5d98f5b88d574119c4af39f2e3bc0d543676098b1c7c359a6a0ff473bd3db",
+          "license_note": "国土地理院の指定緊急避難場所CSVを元に避難所IF！が対象自治体を抽出。"
+        },
+        "file": "geography/emergency.csv"
+      },
+      "hazards": [
+        {
+          "kind": "flood",
+          "source": {
+            "id": "MLIT-A31-5339-L2",
+            "title": "洪水浸水想定区域",
+            "publisher": "国土交通省",
+            "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A31-v4_0.html",
+            "edition": "第4.0版・2022年度",
+            "geographic_scope": "1次メッシュ5339（墨田区の施設地点）",
+            "indicator": "浸水深ランク",
+            "scenario": "想定最大規模・複数河川の合成で深い値を優先",
+            "license_note": "国土数値情報（洪水浸水想定区域）を元に避難所IF！が地点照合・加工。資料の想定や地図精度による限界があります。",
+            "upstream_sha256": "80a74bd79441b445f64292d6a7a29856f966263b40c23880a4b6b1391ab511ea",
+            "retrieved_on": "2026-12-18"
+          },
+          "format": "facility_observations",
+          "file": "geography/13107-MLIT-A31-5339-L2.json"
+        },
+        {
+          "kind": "landslide",
+          "source": {
+            "id": "MLIT-A33-TOKYO",
+            "title": "土砂災害警戒区域",
+            "publisher": "国土交通省",
+            "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A33.html",
+            "edition": "A33-18_13・2018年度",
+            "geographic_scope": "東京都（墨田区の施設地点）",
+            "indicator": "区域種別と現象の種類",
+            "scenario": "資料収録の指定区域",
+            "license_note": "国土数値情報（土砂災害警戒区域）を元に避難所IF！が地点照合・加工。資料の想定や地図精度による限界があります。",
+            "upstream_sha256": "81885b5c2ed3da2dd1d19bbcd69320216919bb110d44914dcd83f60f37f45790",
+            "retrieved_on": "2026-12-18"
+          },
+          "format": "facility_observations",
+          "file": "geography/13107-MLIT-A33-TOKYO.json"
+        },
+        {
+          "kind": "storm_surge",
+          "source": {
+            "id": "MLIT-A49-TOKYO",
+            "title": "高潮浸水想定区域",
+            "publisher": "国土交通省",
+            "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A49-v1_0.html",
+            "edition": "第1.0版・2020年度",
+            "geographic_scope": "東京都（墨田区の施設地点）",
+            "indicator": "浸水深区分",
+            "scenario": "東京都の高潮浸水想定区域",
+            "license_note": "国土数値情報（高潮浸水想定区域）を元に避難所IF！が地点照合・加工。資料の想定や地図精度による限界があります。",
+            "upstream_sha256": "3c2190d7943cf55b970c93a34ae3304288b4ca1db4739328f1c4e2f1eb650ecc",
+            "retrieved_on": "2026-12-18"
+          },
+          "format": "facility_observations",
+          "file": "geography/13107-MLIT-A49-TOKYO.json"
+        }
+      ],
+      "elevation": {
+        "source": {
+          "id": "GSI-DEM-SUMIDA",
+          "title": "国土地理院 標高API",
+          "publisher": "国土地理院",
+          "url": "https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php",
+          "edition": "2026-12-18取得",
+          "retrieved_on": "2026-12-18",
+          "geographic_scope": "墨田区の指定避難所",
+          "indicator": "DEM地盤標高（m）",
+          "license_note": "国土地理院の標高データを使用。"
+        },
+        "observations_file": "geography/dem-13107.json",
+        "skip_changed_locations": true
+      }
+    },
+    "14208": {
+      "name": "神奈川県逗子市",
+      "emergency_places": {
+        "source": {
+          "id": "GSI-EMERGENCY-20261218",
+          "title": "国土地理院 指定緊急避難場所",
+          "publisher": "国土地理院",
+          "url": "https://hinanmap.gsi.go.jp/hinanjocp/defaultFtpData/csv/mergeFromCity_2.csv",
+          "edition": "2026-12-18取得",
+          "retrieved_on": "2026-12-18",
+          "upstream_sha256": "28d5d98f5b88d574119c4af39f2e3bc0d543676098b1c7c359a6a0ff473bd3db",
+          "license_note": "国土地理院の指定緊急避難場所CSVを元に避難所IF！が対象自治体を抽出。"
+        },
+        "file": "geography/emergency.csv"
+      },
+      "hazards": [
+        {
+          "kind": "tsunami",
+          "source": {
+            "id": "MLIT-A40-KANAGAWA",
+            "title": "津波浸水想定",
+            "publisher": "国土交通省",
+            "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A40-v2_0.html",
+            "edition": "第2.0版・2020年度",
+            "geographic_scope": "神奈川県（逗子市の施設地点）",
+            "indicator": "浸水深区分",
+            "scenario": "神奈川県の津波浸水想定",
+            "license_note": "国土数値情報（津波浸水想定）を元に避難所IF！が地点照合・加工。資料の想定や地図精度による限界があります。",
+            "upstream_sha256": "6b3192e4ed4f8f28d057e4738ecc0d2e7bef232d6adc3022f2d6aec8375f7479",
+            "retrieved_on": "2026-12-18"
+          },
+          "format": "facility_observations",
+          "file": "geography/14208-MLIT-A40-KANAGAWA.json"
+        }
+      ]
+    },
+    "13118": {
+      "name": "東京都荒川区",
+      "hazards": [
+        {
+          "kind": "landslide",
+          "source": {
+            "id": "MLIT-A33-TOKYO",
+            "title": "土砂災害警戒区域",
+            "publisher": "国土交通省",
+            "url": "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A33.html",
+            "edition": "A33-18_13・2018年度",
+            "geographic_scope": "東京都（荒川区の施設地点）",
+            "indicator": "区域種別と現象の種類",
+            "scenario": "資料収録の指定区域",
+            "license_note": "国土数値情報（土砂災害警戒区域）を元に避難所IF！が地点照合・加工。資料の想定や地図精度による限界があります。",
+            "upstream_sha256": "81885b5c2ed3da2dd1d19bbcd69320216919bb110d44914dcd83f60f37f45790",
+            "retrieved_on": "2026-12-18"
+          },
+          "format": "facility_observations",
+          "file": "geography/13118-MLIT-A33-TOKYO.json"
+        }
+      ]
+    }
+  }
+}

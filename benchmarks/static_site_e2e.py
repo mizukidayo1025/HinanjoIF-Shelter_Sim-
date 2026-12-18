@@ -38,7 +38,8 @@ types; only the fields EXCLUDED and MASKED list (random or time-dependent, or a 
 by design) are left out, and the result lists them with the reasons. What is pinned so the
 answers can be equal: the screen's `crypto.randomUUID` (the Run and branch ids, PAGE_INIT), the
 regional research's clock (Python's `datetime.now`, the browser Worker's `Date`) and the GSI
-address search (recorded answers on both sides); see `python_pins` and `pin_browser`.
+address search (empty for the Python comparison with the static site). See `python_pins` and
+`pin_browser`.
 
 A step the browser answers with 409 `browser_unsupported` is "not available yet": the stage
 stops there and the stages that need it are skipped. When stage 1 is not available, the stages
@@ -84,7 +85,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
@@ -326,19 +327,20 @@ def _corpus() -> Any:
 @contextlib.contextmanager
 def python_pins(directory: Path, shelter_csv: Path | None) -> Iterator[None]:
     """Python's research with the clock at the corpus's NOW and the public services recorded
-    (the GSI address search's ADDRESS_HITS; the national shelter CSV: shelter_csv, else the
+    (the static site skips GSI address search; the national shelter CSV: shelter_csv, else the
     corpus's synthetic one). The site must be built with the same CSV (its sha256 is baked in)."""
     corpus = _corpus()
-    with corpus.recorded_world(directory):
-        if shelter_csv is None:
-            yield
-            return
-        saved = corpus.SHELTER_CSV
+    saved_csv = corpus.SHELTER_CSV
+    saved_addresses = corpus.ADDRESS_HITS
+    corpus.ADDRESS_HITS = {}
+    if shelter_csv is not None:
         corpus.SHELTER_CSV = shelter_csv.read_text(encoding="utf-8")
-        try:
+    try:
+        with corpus.recorded_world(directory):
             yield
-        finally:
-            corpus.SHELTER_CSV = saved
+    finally:
+        corpus.SHELTER_CSV = saved_csv
+        corpus.ADDRESS_HITS = saved_addresses
 
 
 def python_shelter_index(shelter_csv: Path | None) -> dict[str, Any] | None:
@@ -361,8 +363,7 @@ INDEX_RETRIEVAL = ("retrieved_at", "etag", "last_modified")
 
 
 def pin_browser(context: Any, index: dict[str, Any] | None, notes: list[str]) -> None:
-    """The browser's research pinned as Python's: the API Worker's `Date` at NOW, the GSI
-    address search answered from the same recordings (in the service's GeoJSON form), and the
+    """The browser's research pinned as Python's: the API Worker's `Date` at NOW, and the
     site's shelter index with Python's retrieval time and metadata (`index`, when the site's is
     of the same CSV; otherwise a note says so and the site's is served as it is)."""
     corpus = _corpus()
@@ -393,25 +394,8 @@ def pin_browser(context: Any, index: dict[str, Any] | None, notes: list[str]) ->
         response = route.fetch()
         route.fulfill(response=response, body=WORKER_PREAMBLE % now_ms + response.text())
 
-    def address(route: Any) -> None:
-        query = parse_qs(urlsplit(route.request.url).query).get("q", [""])[0]
-        document = [
-            {
-                "geometry": {"coordinates": [longitude, latitude], "type": "Point"},
-                "type": "Feature",
-                "properties": {"addressCode": "", "title": title},
-            }
-            for title, longitude, latitude in corpus.ADDRESS_HITS.get(query, [])
-        ]
-        route.fulfill(
-            status=200,
-            headers={"access-control-allow-origin": "*", "content-type": "application/json"},
-            body=json.dumps(document, ensure_ascii=False),
-        )
-
     context.route("**/browser/api_worker.mjs", worker)
     context.route("**/browser/gsi-shelter-index.json", shelters)
-    context.route("https://msearch.gsi.go.jp/**", address)
 
 
 def close_relay(context: Any) -> None:
@@ -614,7 +598,7 @@ def _key(*parts: bytes) -> str:
 
 # The version of the Python side's operations (PythonSide's stages): bump it when they change, so
 # answers kept in --work are made again.
-PYTHON_SIDE_VERSION = 3
+PYTHON_SIDE_VERSION = 4
 
 
 def _plan() -> bytes:

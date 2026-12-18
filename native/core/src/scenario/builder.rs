@@ -697,8 +697,7 @@ fn push_missing_source_blockers(
     }
 }
 
-/// Adds the compiled conditions' source records, the provisioning and resource-service
-/// assumptions; refuses infrastructure conditions.
+/// Records the sources and assumptions of the compiled stock, services and power dependencies.
 fn add_condition_sources(conditions: &Conditions, source_records: &mut IndexMap<String, V>, model_assumptions: &mut Vec<V>) -> Result<()> {
     for record in &conditions.provenance_sources {
         source_records.insert(record_id(record), record.clone());
@@ -742,8 +741,13 @@ fn add_condition_sources(conditions: &Conditions, source_records: &mut IndexMap<
             ("source_id", s(&id)),
         ]));
     }
-    if compiled.contains_key("infrastructure") {
-        return Err(Error::Unsupported("infrastructure conditions".into()));
+    if let Some(config) = compiled.get("infrastructure") {
+        let id = text(at(config, &["source_id"])?, "infrastructure source ID")?;
+        source_records.insert(id.clone(), map(vec![
+            ("id", s(&id)),
+            ("title", s("Operator-specified power dependencies in the synthetic facility")),
+            ("source_kind", s("assumption")),
+        ]));
     }
     Ok(())
 }
@@ -1142,7 +1146,7 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
     let facility = regional.facility();
     let research = V::from_json(&research).ok_or_else(|| Refusal::Invalid("research holds a number the core cannot read".to_owned()))?;
     let published_area = facility.and_then(|entry| entry.gross_area_m2);
-    let area_source = facility.filter(|_| published_area.is_some() && request.gross_area_m2.is_none()).map(|entry| entry.source_id.as_str());
+    let area_source = facility.filter(|_| published_area.is_some() && request.gross_area_m2.is_none()).map(|entry| entry.source_for("gross_area_m2"));
     let explicit_toilets = request.field_origins.iter().any(|(key, origin)| {
         key == "accessible_toilet_count" && matches!(origin, crate::scenario::request::FieldOrigin::User | crate::scenario::request::FieldOrigin::LlmExtracted)
     });
@@ -1157,15 +1161,29 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
         },
         area_source,
         facility.and_then(|entry| entry.capacity),
+        facility.and_then(|entry| entry.water_station_count),
+        facility.and_then(|entry| entry.usable_sleeping_area_m2),
     )
     .map_err(refusal)?;
     if let Some(entry) = facility {
-        for (subject, value) in [("facility_published_capacity", entry.capacity), ("accessible_toilet_count", published_toilets)] {
+        if let Some(area) = entry.usable_sleeping_area_m2 {
+            design.observations.push(map(vec![
+                ("subject", s("usable_sleeping_area_m2")),
+                ("value", V::Float(area)),
+                ("source_ids", V::List(vec![s(entry.source_for("usable_sleeping_area_m2"))])),
+                ("basis", s("published")),
+            ]));
+        }
+        for (key, subject, value) in [
+            ("capacity", "facility_published_capacity", entry.capacity),
+            ("accessible_toilet_count", "accessible_toilet_count", published_toilets),
+            ("water_station_count", "water_station_count", entry.water_station_count),
+        ] {
             if let Some(value) = value {
                 design.observations.push(map(vec![
                     ("subject", s(subject)),
                     ("value", V::Int(value)),
-                    ("source_ids", V::List(vec![s(&entry.source_id)])),
+                    ("source_ids", V::List(vec![s(entry.source_for(key))])),
                     ("basis", s("published")),
                 ]));
             }
@@ -1186,7 +1204,7 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
                     status: InventoryStatus::Entered,
                     water_ml: entry.water_ml,
                     food_meal_units: entry.food_meal_units,
-                    source_ids: vec![entry.source_id.clone()],
+                    source_ids: [entry.source_for("water_ml"), entry.source_for("food_meal_units")].into_iter().map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
                     source_kind: "official",
                 },
                 scheduled: Vec::new(),
@@ -1197,13 +1215,25 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
         with_standard_provisioning(&request.operational_conditions, request.evacuees, duration_minutes, request.default_supply_start_day)
     };
     let kinds: Vec<FacilityKind> = design.facilities.iter().map(|item| FacilityKind { id: &item.id, kind: &item.kind }).collect();
-    let compiled = conditions.compile(duration_minutes, &kinds).map_err(Refusal::Invalid)?;
+    let mut compiled = conditions.compile(duration_minutes, &kinds).map_err(Refusal::Invalid)?;
+    super::outages::append_outages(&request.operational_conditions.outages, &mut compiled, duration_minutes, &design.facilities)?;
+    let mut condition_sources = conditions.provenance_sources();
+    if !request.operational_conditions.outages.is_empty() {
+        let id = crate::scenario::request::OPERATOR_CONDITION_SOURCE_ID;
+        if !condition_sources.iter().any(|source| record_id(source) == id) {
+            condition_sources.push(map(vec![
+                ("id", s(id)),
+                ("title", s("Operator-entered initial shelter conditions")),
+                ("source_kind", s("operator")),
+            ]));
+        }
+    }
     let compiled = Conditions {
         initial_stock: compiled.initial_stock.as_ref().map(|stock| stock.dump()),
         scheduled_events: compiled.scheduled_events,
         model_configs: compiled.model_configs,
         blockers: compiled.blockers,
-        provenance_sources: conditions.provenance_sources(),
+        provenance_sources: condition_sources,
         provisioning,
         request_provenance_sources: entered.provenance_sources(),
         request_referenced_source_ids: entered.referenced_source_ids(),

@@ -129,15 +129,35 @@ function decodePreparation(bytes) {
 const truthy = (value) =>
   value !== undefined && value !== null && value !== false && value !== 0 && value !== "" && !(Array.isArray(value) && value.length === 0) && !(typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
 
-/// The JSON text of the member `key` of canonical JSON `text` (keys sorted, no spaces), whose next
-/// member is `next` (or none): its bytes as the core wrote them, which a `JSON.parse` would change
-/// (`7.0` to `7`). A string never holds `,"next":` unescaped.
-export function rawMember(text, key, next = null) {
-  const start = text.indexOf(`"${key}":`);
-  if (start < 0) throw new Error(`no member ${key}`);
-  const end = next === null ? text.length - 1 : text.indexOf(`,"${next}":`, start);
-  if (end < 0) throw new Error(`no member ${next}`);
-  return text.slice(start + key.length + 3, end);
+/// Return the original bytes of a top-level JSON member, preserving numeric spelling.
+export function rawMember(text, key) {
+  const marker = `${JSON.stringify(key)}:`;
+  let depth = 0;
+  let inString = false;
+  let start = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (depth === 1 && start >= 0 && (char === "," || char === "}")) {
+      return text.slice(start, index);
+    }
+    if (char === '"') {
+      if (depth === 1 && (text[index - 1] === "{" || text[index - 1] === ",")
+        && text.startsWith(marker, index)) {
+        start = index + marker.length;
+      }
+      inString = true;
+    } else if (char === "{" || char === "[") {
+      depth += 1;
+    } else if (char === "}" || char === "]") {
+      depth -= 1;
+    }
+  }
+  throw new Error(`no top-level member ${key}`);
 }
 
 /// A uuid4's hex (Python's `uuid.uuid4().hex`).
@@ -156,8 +176,8 @@ export class ScenarioRoutes {
   /// `fetchJson`: the address search (research.mjs's default when undefined); `now()` and
   /// `newId()`: the clock and uuid4's hex (fixed in tests).
   /// `relay(path, init)`: a request to the site's LLM relay (same origin; tests answer it).
-  constructor({ wasm, tree, shelterIndex, shelterRows, regionData, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
-    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, regionData, fetchJson, now, newId, relay });
+  constructor({ wasm, tree, shelterIndex, shelterRows, regionData, staticLookup, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
+    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, regionData, staticLookup, fetchJson, now, newId, relay });
   }
 
   // ---- The text read with the LLM (#421) ----
@@ -330,7 +350,7 @@ export class ScenarioRoutes {
       }
       const parsed = JSON.parse(parsedText);
       posted = truthy(document.request);
-      request = posted ? formRequest().request : parsed.request === null ? null : new RawJson(rawMember(parsedText, "request", "source"));
+      request = posted ? formRequest().request : parsed.request === null ? null : new RawJson(rawMember(parsedText, "request"));
       inputSha256 = parsed.input_sha256;
       extractionSource = parsed.source;
       parseWarnings = parsed.warnings;
@@ -365,7 +385,7 @@ export class ScenarioRoutes {
     try {
       const result = await research({
         request: regionalRequest, now: this.now(), index,
-        shelterRows: this.shelterRows, casefold: fold,
+        shelterRows: this.shelterRows, casefold: fold, staticLookup: this.staticLookup,
         ...(this.fetchJson ? { fetchJson: this.fetchJson } : {}),
       });
       const { data, error } = await supplement;
@@ -453,10 +473,8 @@ export class ScenarioRoutes {
       scenarioId = run.scenario_id;
       scenarioVersion = run.scenario_version;
     } else {
-      // The Scenario's own bytes, from the draft: between "scenario": and the next key.
-      const start = contentText.indexOf('"scenario":') + '"scenario":'.length;
-      const end = contentText.lastIndexOf(',"usage_account_id":');
-      const saved = await store.saveScenario(this.tree, projectId, { scenarioBytes: encoder.encode(contentText.slice(start, end)), scenarioHash: preview.hash });
+      const scenarioBytes = encoder.encode(rawMember(contentText, "scenario"));
+      const saved = await store.saveScenario(this.tree, projectId, { scenarioBytes, scenarioHash: preview.hash });
       scenarioId = saved.scenario_id;
       scenarioVersion = saved.scenario_version;
     }

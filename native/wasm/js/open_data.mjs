@@ -92,12 +92,16 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
   const doc = researched.document;
   if (error) doc.warnings.push("地域データを取得または照合できませんでした。合成値と利用できる出典を表示します。");
   if (regional) {
+    doc.emergency_places = (regional.emergency_places ?? []).map((place) => ({
+      ...place, latitude: decimalOrNull(place.latitude), longitude: decimalOrNull(place.longitude),
+    }));
+    doc.emergency_register = regional.emergency_register ?? null;
     const shelters = new Map(doc.shelters.map((shelter) => [shelter.id, shelter]));
     for (const [id, record] of Object.entries(regional.facilities)) {
       let shelter = shelters.get(id);
       if (!shelter && id.startsWith("MUNI-") && record.source_id && record.name) {
         shelter = {
-          id, name: record.name, address: null, capacity: null, area_m2: null,
+          id, name: record.name, address: record.address ?? null, capacity: null, area_m2: null,
           source_id: record.source_id, source_kind: "official", freshness: "unknown",
           designation_type: "designated_shelter", shelter_subtype: null,
           municipality_code: regional.municipality_code, municipality_name: regional.name,
@@ -107,6 +111,7 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
         shelters.set(id, shelter);
       }
       if (!shelter) continue;
+      if (record.emergency_ids?.length) shelter.emergency_place_ids = record.emergency_ids;
       shelter.latitude = decimalOrNull(record.latitude);
       shelter.longitude = decimalOrNull(record.longitude);
       if (record.values_source_id) {
@@ -119,15 +124,19 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
     if (regional.unavailableHazards?.length) {
       doc.warnings.push(`配信済みのハザードデータを取得または照合できませんでした: ${regional.unavailableHazards.map((kind) => HAZARDS[kind]).join("、")}`);
     }
-    const hazards = kinds.flatMap((kind) => regional.hazards[kind] ?? []).filter((entry) => shelters.has(entry.facility_id));
-    const elevation = Object.fromEntries(Object.entries(regional.elevation).filter(([id]) => shelters.has(id))
+    const hazards = kinds.flatMap((kind) => regional.hazards[kind] ?? []).filter((entry) => entry.facility_id === selectedId);
+    const elevation = Object.fromEntries(Object.entries(regional.elevation).filter(([id]) => id === selectedId)
       .map(([id, entry]) => [id, { ...entry, metres: new PyFloat(entry.metres) }]));
     const relevantIds = new Set([
       ...(regional.population.age_bands ?? []).flatMap((band) => band.source_ids),
       ...(regional.population.household_mix?.source_ids ?? []),
       ...hazards.map((entry) => entry.source_id),
       ...Object.values(elevation).map((entry) => entry.source_id),
-      ...Object.values(regional.facilities).flatMap((entry) => [entry.source_id, entry.values_source_id, entry.coordinate_source_id]),
+      doc.emergency_register?.source_id,
+      ...Object.entries(regional.facilities).flatMap(([id, entry]) => [
+        entry.source_id, entry.coordinate_source_id,
+        ...(id === selectedId ? [entry.values_source_id, ...Object.values(entry.value_sources ?? {})] : []),
+      ]),
     ].filter(Boolean));
     doc.sources.push(...[...relevantIds].map((id) => regional.sources[id]).filter(Boolean));
     const population = { ...regional.population };
@@ -143,10 +152,13 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
       retrieved_at: regional.retrieved_at, ...population,
       selected_shelter_id: selectedId ?? null, hazards, elevation,
       expected_hazards: kinds,
+      unavailable_hazards: regional.unavailableHazards ?? [],
       facility_values: Object.fromEntries(Object.entries(regional.facilities)
-        .filter(([id, item]) => shelters.has(id) && item.values_source_id)
+        .filter(([id, item]) => id === selectedId && item.values_source_id)
         .map(([id, item]) => [id, { ...item.values,
-          gross_area_m2: decimalOrNull(item.values.gross_area_m2), source_id: item.values_source_id }])),
+          ...(item.values.gross_area_m2 == null ? {} : { gross_area_m2: new PyFloat(item.values.gross_area_m2) }),
+          ...(item.values.usable_sleeping_area_m2 == null ? {} : { usable_sleeping_area_m2: new PyFloat(item.values.usable_sleeping_area_m2) }),
+          source_id: item.values_source_id, value_sources: item.value_sources ?? {} }])),
     };
     if (kinds.some((kind) => Object.hasOwn(regional.hazards, kind))) {
       doc.unknowns = doc.unknowns.filter((note) => !note.startsWith("数値ハザードデータProvider"));
@@ -169,7 +181,11 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
       });
     }
   } else if (selectedId) {
-    doc.open_data = { schema_version: 1, selected_shelter_id: selectedId };
+    doc.open_data = {
+      schema_version: 1, selected_shelter_id: selectedId,
+      expected_hazards: hazardKinds(doc.request.disaster),
+      unavailable_hazards: error ? hazardKinds(doc.request.disaster) : [],
+    };
   }
   if (selectedId && !doc.shelters.some((shelter) => shelter.id === selectedId && shelter.designation_type === "designated_shelter")) {
     return null;

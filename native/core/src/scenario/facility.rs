@@ -375,13 +375,15 @@ fn invalid(text: impl Into<String>) -> Error {
 /// is `Error::Value` with the text of what Python raises (pydantic's field checks are given in
 /// their own words, without pydantic's framing).
 pub fn generate(request: &FacilityRequest) -> Result<FacilityDesign> {
-    generate_with_reference(request, None, None)
+    generate_with_reference(request, None, None, None, None)
 }
 
 pub(crate) fn generate_with_reference(
     request: &FacilityRequest,
     published_area_source: Option<&str>,
     published_capacity: Option<i64>,
+    published_water_stations: Option<i64>,
+    published_sleeping_area: Option<f64>,
 ) -> Result<FacilityDesign> {
     check_request(request)?;
     let population = request.population;
@@ -403,7 +405,10 @@ pub(crate) fn generate_with_reference(
     let room_fraction = room_height_m / height_m;
     let sleeping_usable_area_m2 = gross_area * sleeping_share * room_fraction * 0.9;
     let area_capacity = (sleeping_usable_area_m2 / 3.5).floor() as i64;
-    let capacity_supported = published_capacity.map_or(area_capacity, |capacity| capacity.min(area_capacity));
+    let reference_capacity = published_sleeping_area
+        .map(|area| (area / 3.5).floor() as i64)
+        .unwrap_or(area_capacity);
+    let capacity_supported = area_capacity.min(reference_capacity).min(published_capacity.unwrap_or(area_capacity));
     let mut warnings: Vec<String> = Vec::new();
     if !widened_zones.is_empty() {
         warnings.push(format!(
@@ -429,7 +434,7 @@ pub(crate) fn generate_with_reference(
 
     let (zones, physical_zones, zone_centers) = lay_out_zones(&design, width_m, height_m, corridor_depth_m, capacity_supported, population);
 
-    let (counts, toilets, facilities) = standard_facilities(request, population, &design, &mut warnings);
+    let (counts, toilets, facilities) = standard_facilities(request, population, &design, &mut warnings, published_water_stations);
 
     // _place_facilities: the zones in the order of their first facility, each zone's by ID.
     let facility_points = place_facilities(&facilities, &physical_zones)?;
@@ -620,8 +625,11 @@ fn lay_out_zones(
 }
 
 /// The service counts, the toilets (capped at 20) and the facilities, by ID.
-fn standard_facilities(request: &FacilityRequest, population: i64, design: &ZoneDesign, warnings: &mut Vec<String>) -> (ServiceCounts, i64, Vec<Facility>) {
-    let counts = standard_service_counts(population);
+fn standard_facilities(request: &FacilityRequest, population: i64, design: &ZoneDesign, warnings: &mut Vec<String>, published_water_stations: Option<i64>) -> (ServiceCounts, i64, Vec<Facility>) {
+    let mut counts = standard_service_counts(population);
+    if let Some(units) = published_water_stations {
+        counts.water_station = units;
+    }
     let mut toilets = (request.accessible_toilet_count + counts.toilet_standard).max(counts.toilet_demand);
     if toilets > 20 {
         warnings.push("標準モデルのトイレ設備は20基で上限化されています。追加設備を手動指定してください。".to_owned());

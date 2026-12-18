@@ -20,6 +20,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::value::V;
+use super::outages::{read_outages, Outage};
 
 /// The source of operator-entered conditions (`region/conditions.py`).
 pub const OPERATOR_CONDITION_SOURCE_ID: &str = "SRC-OPERATOR-INITIAL-CONDITIONS";
@@ -72,11 +73,11 @@ impl Default for InitialResources {
     }
 }
 
-/// `OperationalConditions` with only `initial_resources` (no equipment, schedule, shifts or
-/// infrastructure).
+/// The initial stock and explicit, one-shot equipment interruptions supported by the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OperationalConditions {
     pub initial_resources: InitialResources,
+    pub(crate) outages: Vec<Outage>,
 }
 
 /// Where a request field's value came from (`field_origins`' values).
@@ -221,10 +222,9 @@ const POPULATION_CONDITIONS: [(&str, Empty); 11] = [
     ("household_composition", Empty::Null),
     ("source_ids", Empty::List),
 ];
-/// `OperationalConditions` but `initial_resources`.
-const OPERATIONAL_REST: [(&str, Empty); 6] = [
+/// Operational condition fields that remain at their defaults in a browser request.
+const OPERATIONAL_REST: [(&str, Empty); 5] = [
     ("equipment", Empty::List),
-    ("scheduled", Empty::List),
     ("staff_shifts", Empty::List),
     ("infrastructure", Empty::Null),
     ("source_geographic_scope", Empty::Null),
@@ -605,6 +605,12 @@ fn operational_conditions(checks: &mut Checks, value: &V) -> OperationalConditio
     for (key, item) in map {
         if &**key == "initial_resources" {
             conditions.initial_resources = initial_resources(checks, item);
+        } else if &**key == "scheduled" {
+            match read_outages(item) {
+                Ok(outages) => conditions.outages = outages,
+                Err(Refusal::Invalid(message)) => checks.invalid(message),
+                Err(Refusal::Unsupported(field)) => checks.unsupported(&field),
+            }
         } else {
             rest.insert(key.clone(), item.clone());
         }
@@ -770,7 +776,12 @@ impl InitialScenarioRequest {
             ("source_kind", text("operator")),
         ]);
         let mut operational = vec![("initial_resources", initial_resources)];
-        operational.extend(OPERATIONAL_REST.iter().map(|(name, empty)| (*name, empty.value())));
+        for (name, empty) in OPERATIONAL_REST {
+            operational.push((name, empty.value()));
+            if name == "equipment" {
+                operational.push(("scheduled", V::List(self.operational_conditions.outages.iter().map(Outage::dump).collect())));
+            }
+        }
         let policy = |name: &str| text(POLICY_FIELDS.iter().find(|(field, _, _)| *field == name).map_or("", |entry| entry.2));
         map(vec![
             ("municipality", text(&self.municipality)),

@@ -20,7 +20,7 @@ import fs from "node:fs";
 import assert from "node:assert/strict";
 const source = fs.readFileSync(process.argv[1], "utf8").replaceAll("\r\n", "\n");
 const body = source
-  .split("  async function previewScenario(selection = null, municipalityCode = null) {")[1]
+  .split("  async function previewScenario(selection, municipalityCode = null) {")[1]
   .split("  function sourceRows(")[0];
 const form = {
   municipality: "墨田区", disaster: "地震", evacuees: 100, duration_days: 7,
@@ -29,6 +29,7 @@ const form = {
 const TEXT = "高齢者が多い。職員は8人。";
 async function preview(llm, selection) {
   const calls = [];
+  let regionalChoice = null;
   const state = {inputVersion: 1, llm};
   const nodes = {
     "scenario-form": {reportValidity: () => true},

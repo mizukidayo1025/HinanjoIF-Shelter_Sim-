@@ -7,9 +7,11 @@ import hashlib
 import io
 import json
 import math
+import re
 import sys
+import unicodedata
 from bisect import bisect_left, bisect_right
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit
@@ -46,6 +48,12 @@ class Source(RegionModel):
     url: str = Field(pattern=r"^https://[^\s]+$", max_length=2048)
     license_note: str = Field(min_length=1, max_length=500)
     edition: str = Field(min_length=1, max_length=120)
+    geographic_scope: str | None = None
+    indicator: str | None = None
+    scenario: str | None = None
+    observed_on: date | None = None
+    retrieved_on: date | None = None
+    upstream_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def public_url(self):
@@ -147,12 +155,15 @@ class MunicipalList(SnapshotInput):
             "id",
             "gsi_id",
             "name",
+            "address",
             "latitude",
             "longitude",
             "designation",
             "capacity",
             "gross_area_m2",
+            "usable_sleeping_area_m2",
             "accessible_toilet_count",
+            "water_station_count",
             "water_ml",
             "food_meal_units",
         ],
@@ -160,35 +171,48 @@ class MunicipalList(SnapshotInput):
     ]
     shelter_values: tuple[str, ...] = ()
     encoding: Literal["utf-8-sig", "cp932"] = "utf-8-sig"
+    conditions_only: bool = False
 
 
 class HazardLayer(SnapshotInput):
     kind: Hazard
-    category_field: str
+    category_field: str | None = None
+    format: Literal["geojson", "facility_observations"] = "geojson"
     categories: dict[str, str] = Field(default_factory=dict)
+    detail_field: str | None = None
+    details: dict[str, str] = Field(default_factory=dict)
+    coverage_file: Path | None = None
 
 
 class ElevationRecipe(RegionModel):
     source: Source
     observations_file: Path | None = None
+    skip_changed_locations: bool = False
 
 
 class RegionRecipe(RegionModel):
     name: str = Field(min_length=1, max_length=160)
     population: tuple[EStatTable, ...] = Field(default=(), max_length=2)
     municipal: MunicipalList | None = None
+    facility_conditions: tuple[MunicipalList, ...] = Field(default=(), max_length=16)
+    emergency_places: SnapshotInput | None = None
     hazards: tuple[HazardLayer, ...] = Field(default=(), max_length=32)
     elevation: ElevationRecipe | None = None
 
 
 class Recipe(RegionModel):
+    population_recipe: Path | None = None
     regions: dict[Code, RegionRecipe] = Field(min_length=1, max_length=2000)
 
 
 class FacilityValues(RegionModel):
     capacity: int | None = Field(default=None, ge=1, le=100_000)
     gross_area_m2: float | None = Field(default=None, gt=0, le=100_000, allow_inf_nan=False)
+    usable_sleeping_area_m2: float | None = Field(
+        default=None, gt=0, le=100_000, allow_inf_nan=False
+    )
     accessible_toilet_count: int | None = Field(default=None, ge=0, le=20)
+    water_station_count: int | None = Field(default=None, ge=1, le=100)
     water_ml: int | None = Field(default=None, ge=0, le=1_000_000_000)
     food_meal_units: int | None = Field(default=None, ge=0, le=1_000_000_000)
 
@@ -213,7 +237,7 @@ def encode(value: object) -> bytes:
 
 def add_source(sources: dict, source: Source, content_hash: str, **details) -> None:
     record = (
-        source.model_dump(mode="json")
+        source.model_dump(mode="json", exclude_none=True)
         | {
             "content_sha256": content_hash,
             "source_kind": "official",
@@ -326,6 +350,82 @@ def coordinate(latitude, longitude) -> tuple[float, float] | None:
     return (lon, lat) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
+def canonical_address(address: str | None) -> str:
+    return "".join(unicodedata.normalize("NFKC", address or "").split())
+
+
+def emergency_places(
+    config: SnapshotInput, root: Path, code: str, candidates: dict, sources: dict
+) -> list:
+    raw = config.read(root)
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    columns = {
+        "共通ID",
+        "施設・場所名",
+        "住所",
+        "緯度",
+        "経度",
+        "指定避難所との住所同一",
+        "都道府県名及び市町村名",
+    }
+    if not columns <= set(reader.fieldnames or ()):
+        raise ValueError("GSI emergency-place CSV lacks required columns")
+    results = {}
+    for row in reader:
+        native_id = row["共通ID"].strip()
+        if not re.fullmatch(rf"E{code}[0-9]{{5}}20[0-9A-Za-z]", native_id):
+            continue
+        location = coordinate(row["緯度"], row["経度"])
+        place_id = f"GSI-{native_id}"
+        name, address = row["施設・場所名"].strip(), row["住所"].strip()
+        if not name or not location:
+            continue
+        colocated = row["指定避難所との住所同一"].strip() == "1"
+        matches = [
+            item
+            for item in candidates.values()
+            if colocated
+            and address
+            and canonical_address(address) == canonical_address(item.get("address"))
+            and item.get("name") == name
+            and (point := coordinate(item["latitude"], item["longitude"])) is not None
+            and math.dist(location, point) <= 0.0001
+        ]
+        if len(matches) == 1:
+            matches[0].setdefault("emergency_ids", []).append(place_id)
+        place = {
+            "id": place_id,
+            "name": name,
+            "address": address or None,
+            "longitude": location[0],
+            "latitude": location[1],
+            "same_address_reported": colocated,
+            "designation_hazards": [
+                hazard
+                for hazard in (
+                    "洪水",
+                    "崖崩れ、土石流及び地滑り",
+                    "高潮",
+                    "地震",
+                    "津波",
+                    "大規模な火事",
+                    "内水氾濫",
+                    "火山現象",
+                )
+                if row.get(hazard, "").strip() == "1"
+            ],
+            "source_id": config.source.id,
+            "shelter_id": matches[0]["id"] if len(matches) == 1 else None,
+        }
+        if results.setdefault(place_id, place) != place:
+            raise ValueError(f"{place_id}: conflicting emergency-place records")
+    for item in candidates.values():
+        if "emergency_ids" in item:
+            item["emergency_ids"] = sorted(set(item["emergency_ids"]))
+    add_source(sources, config.source, hashlib.sha256(raw).hexdigest())
+    return list(results.values())
+
+
 def municipal_facilities(
     config: MunicipalList, root: Path, candidates: dict, sources: dict
 ) -> None:
@@ -353,8 +453,43 @@ def municipal_facilities(
                 old = coordinate(facility["latitude"], facility["longitude"])
                 if old is not None and math.dist(old, place) > 0.0001:
                     raise ValueError(f"municipal and GSI coordinates conflict for {facility_id}")
-                facility["longitude"], facility["latitude"] = place
-                facility["coordinate_source_id"] = config.source.id
+                if not config.conditions_only:
+                    facility["longitude"], facility["latitude"] = place
+                    facility["coordinate_source_id"] = config.source.id
+                elif old is None:
+                    raise ValueError(
+                        f"{facility_id}: conditions cannot establish the facility point"
+                    )
+        elif config.conditions_only:
+            facility_id = f"MUNI-{native_id}"
+            if facility_id not in candidates:
+                # Rows without a crosswalk must match the same name, full address and point.
+                matches = [
+                    key
+                    for key, item in candidates.items()
+                    if mapped.get("name") == item.get("name")
+                    and mapped.get("address")
+                    and canonical_address(mapped["address"])
+                    == canonical_address(item.get("address"))
+                    and place is not None
+                    and (old := coordinate(item["latitude"], item["longitude"])) is not None
+                    and math.dist(old, place) <= 0.0001
+                ]
+                if len(matches) != 1:
+                    raise ValueError(
+                        f"{native_id}: facility conditions lack a unique verified match"
+                    )
+                facility_id = matches[0]
+            facility = candidates[facility_id]
+            if (
+                place is not None
+                and coordinate(facility["latitude"], facility["longitude"]) != place
+            ):
+                old = coordinate(facility["latitude"], facility["longitude"])
+                if old is None or math.dist(old, place) > 0.0001:
+                    raise ValueError(
+                        f"{facility_id}: facility conditions conflict with the registered point"
+                    )
         else:
             if not mapped["name"] or mapped.get("designation") not in config.shelter_values:
                 continue
@@ -362,6 +497,7 @@ def municipal_facilities(
             facility = {
                 "id": facility_id,
                 "name": mapped["name"],
+                "address": mapped.get("address"),
                 "longitude": place[0] if place else None,
                 "latitude": place[1] if place else None,
                 "source_id": config.source.id,
@@ -374,8 +510,16 @@ def municipal_facilities(
         values = FacilityValues.model_validate(
             {name: mapped[name] for name in FacilityValues.model_fields if mapped.get(name)}
         )
-        facility["values"] = values.model_dump(exclude_none=True)
-        facility["values_source_id"] = config.source.id
+        declared = values.model_dump(exclude_none=True)
+        existing = facility.setdefault("values", {})
+        if existing.keys() & declared.keys():
+            raise ValueError(f"{facility_id}: duplicate published facility conditions")
+        existing.update(declared)
+        if declared:
+            facility.setdefault("values_source_id", config.source.id)
+            facility.setdefault("value_sources", {}).update(
+                {key: config.source.id for key in declared}
+            )
 
 
 def _ring_contains(point: tuple[float, float], ring: list[tuple[float, float]]) -> int:
@@ -408,22 +552,119 @@ def polygons(geometry: dict) -> list:
     return result
 
 
-def hazard_data(config: HazardLayer, root: Path, candidates: dict, sources: dict) -> list[dict]:
-    raw = config.read(root)
+def point_in_polygon(point, rings) -> int:
+    outer, *holes = rings
+    result = _ring_contains(point, outer)
+    if not result:
+        return 0
+    hole_results = [_ring_contains(point, ring) for ring in holes]
+    if 1 in hole_results:
+        return 0
+    return 2 if 2 in hole_results else result
+
+
+def hazard_features(raw: bytes) -> list:
     document = json.loads(raw)
     if document.get("type") != "FeatureCollection" or "crs" in document:
-        raise ValueError("hazard snapshot must be a WGS84 GeoJSON FeatureCollection without CRS")
-    features = document["features"]
-    if not features:
-        raise ValueError("hazard GeoJSON contains no features")
-    add_source(sources, config.source, hashlib.sha256(raw).hexdigest())
+        raise ValueError("hazard data must be a WGS84 GeoJSON FeatureCollection without CRS")
+    return document["features"]
+
+
+class HazardPoint(RegionModel):
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    status: Literal[
+        "intersects", "boundary", "no_intersection", "outside_coverage", "coverage_unknown"
+    ]
+    categories: tuple[str, ...] = Field(max_length=32)
+
+
+class HazardReceipt(RegionModel):
+    schema_version: Literal[1]
+    municipality_code: Code
+    kind: Hazard
+    source_id: SourceId
+    content_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    coverage_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    observations: dict[SourceId, HazardPoint] = Field(max_length=500)
+
+
+def hazard_receipt_rows(
+    raw: bytes, config: HazardLayer, code: str, candidates: dict, sources: dict
+) -> list:
+    receipt = HazardReceipt.model_validate_json(raw)
+    if (receipt.municipality_code, receipt.kind, receipt.source_id) != (
+        code,
+        config.kind,
+        config.source.id,
+    ):
+        raise ValueError("hazard receipt scope does not match the configured layer")
+    details = {"point_receipt_sha256": hashlib.sha256(raw).hexdigest()}
+    if receipt.coverage_sha256 is not None:
+        details["coverage_sha256"] = receipt.coverage_sha256
+    add_source(sources, config.source, receipt.content_sha256, **details)
+    result = []
+    for key, candidate in candidates.items():
+        saved = receipt.observations.get(key)
+        status, categories = "unverified", ()
+        if saved is not None:
+            if (
+                bool(saved.categories) != (saved.status in {"intersects", "boundary"})
+                or any(not label.strip() or len(label) > 320 for label in saved.categories)
+                or (
+                    saved.status in {"no_intersection", "outside_coverage"}
+                    and receipt.coverage_sha256 is None
+                )
+            ):
+                raise ValueError(f"{key}: invalid hazard observation")
+            if coordinate(candidate["latitude"], candidate["longitude"]) == (
+                saved.longitude,
+                saved.latitude,
+            ):
+                status, categories = saved.status, saved.categories
+        result.append(
+            {
+                "facility_id": key,
+                "source_id": config.source.id,
+                "kind": config.kind,
+                "status": status,
+                "categories": list(categories),
+            }
+        )
+    return result
+
+
+def hazard_data(
+    config: HazardLayer, root: Path, candidates: dict, sources: dict, code: str
+) -> list[dict]:
+    raw = config.read(root)
+    if config.format == "facility_observations":
+        return hazard_receipt_rows(raw, config, code, candidates, sources)
+    if config.category_field is None:
+        raise ValueError("GeoJSON hazard layers need a category field")
+    features = hazard_features(raw)
+    coverage = None
+    details = {}
+    if config.coverage_file is not None:
+        coverage_raw = read_snapshot(root / config.coverage_file)
+        coverage = [
+            bounds_rings
+            for feature in hazard_features(coverage_raw)
+            for bounds_rings in polygons(feature["geometry"])
+        ]
+        if not coverage:
+            raise ValueError("configured hazard coverage is empty")
+        details["coverage_sha256"] = hashlib.sha256(coverage_raw).hexdigest()
+    if not features and coverage is None:
+        raise ValueError("empty hazard data require verified coverage")
+    add_source(sources, config.source, hashlib.sha256(raw).hexdigest(), **details)
     points = sorted(
         (place, key)
         for key, item in candidates.items()
         if (place := coordinate(item["latitude"], item["longitude"])) is not None
     )
     longitudes = [point[0][0] for point in points]
-    hits: dict[str, set[str]] = {}
+    hits: dict[str, dict[str, int]] = {}
     for feature in features:
         category = feature["properties"].get(config.category_field)
         if (
@@ -439,26 +680,51 @@ def hazard_data(config: HazardLayer, root: Path, candidates: dict, sources: dict
         legend = config.categories.get(raw_category, raw_category)
         if not legend.strip() or len(legend) > 160:
             raise ValueError(f"{config.source.id}: invalid hazard legend label")
-        for (left, bottom, right, top), (outer, *holes) in polygons(feature["geometry"]):
+        if config.detail_field:
+            detail = str(feature["properties"].get(config.detail_field, "")).strip()
+            if detail not in config.details:
+                raise ValueError(f"{config.source.id}: unknown hazard classification")
+            legend = f"{legend}・{config.details[detail]}"
+        for (left, bottom, right, top), rings in polygons(feature["geometry"]):
             for point, key in points[
                 bisect_left(longitudes, left) : bisect_right(longitudes, right)
             ]:
-                if (
-                    bottom <= point[1] <= top
-                    and _ring_contains(point, outer)
-                    and not any(_ring_contains(point, hole) == 1 for hole in holes)
-                ):
-                    hits.setdefault(key, set()).add(legend)
-    return [
-        {
-            "facility_id": key,
-            "source_id": config.source.id,
-            "kind": config.kind,
-            "categories": sorted(hits.get(key, ())),
-            "status": "intersects" if key in hits else "no_intersection",
-        }
-        for _, key in points
-    ]
+                if bottom <= point[1] <= top and (result := point_in_polygon(point, rings)):
+                    classified = hits.setdefault(key, {})
+                    classified[legend] = min(result, classified.get(legend, result))
+
+    def status(point, classified):
+        if classified:
+            return (
+                "boundary" if all(result == 2 for result in classified.values()) else "intersects"
+            )
+        if coverage is None:
+            return "coverage_unknown"
+        return (
+            "no_intersection"
+            if any(
+                left <= point[0] <= right
+                and bottom <= point[1] <= top
+                and point_in_polygon(point, rings)
+                for (left, bottom, right, top), rings in coverage
+            )
+            else "outside_coverage"
+        )
+
+    rows = []
+    for key, item in candidates.items():
+        point = coordinate(item["latitude"], item["longitude"])
+        classified = hits.get(key, {})
+        rows.append(
+            {
+                "facility_id": key,
+                "source_id": config.source.id,
+                "kind": config.kind,
+                "categories": sorted(classified),
+                "status": status(point, classified) if point else "unverified",
+            }
+        )
+    return rows
 
 
 def elevation_data(config: ElevationRecipe, root: Path, candidates: dict, sources: dict) -> dict:
@@ -478,6 +744,8 @@ def elevation_data(config: ElevationRecipe, root: Path, candidates: dict, source
             if observation is None:
                 continue
             if coordinate(observation.get("latitude"), observation.get("longitude")) != point:
+                if config.skip_changed_locations:
+                    continue
                 raise ValueError(f"{key}: elevation snapshot is for a different coordinate")
         else:
             query = urlencode({"lon": point[0], "lat": point[1], "outtype": "JSON"})
@@ -497,7 +765,7 @@ def elevation_data(config: ElevationRecipe, root: Path, candidates: dict, source
             raise ValueError("GSI elevation response does not contain a valid elevation in metres")
         results[key] = {
             "metres": elevation,
-            "resolution": str(observation.get("hsrc") or "unknown")[:40],
+            "resolution": str(observation["hsrc"])[:40] if observation.get("hsrc") else None,
             "source_id": source.id,
         }
     add_source(sources, source, hashlib.sha256(encode(results)).hexdigest())
@@ -549,31 +817,72 @@ def population_for_region(region: RegionRecipe, code: str, root: Path) -> tuple[
 def prepare_open_data(recipe_path: Path, shelters: dict) -> dict:
     """Build all configured municipalities before writing any public assets."""
     recipe = Recipe.model_validate_json(read_snapshot(recipe_path))
+    population_regions = {}
+    population_root = recipe_path.parent
+    if recipe.population_recipe is not None:
+        population_path = recipe_path.parent / recipe.population_recipe
+        population_recipe = Recipe.model_validate_json(read_snapshot(population_path))
+        if population_recipe.population_recipe is not None:
+            raise ValueError("a population recipe cannot include another recipe")
+        population_regions = population_recipe.regions
+        population_root = population_path.parent
     output = {}
     retrieved_at = datetime.now(UTC).isoformat()
-    for code, region in sorted(recipe.regions.items()):
-        population, sources = population_for_region(region, code, recipe_path.parent)
+    for code in sorted(recipe.regions.keys() | population_regions.keys()):
+        fallback_recipe = population_regions.get(code)
+        region = recipe.regions.get(code, fallback_recipe)
+        if fallback_recipe is not None and region.name != fallback_recipe.name:
+            raise ValueError(f"{code}: regional name differs from the population recipe")
+        if fallback_recipe is not None and not region.population:
+            population, sources = population_for_region(fallback_recipe, code, population_root)
+        elif code not in recipe.regions:
+            population, sources = population_for_region(region, code, population_root)
+        else:
+            population, sources = population_for_region(region, code, recipe_path.parent)
         base = shelters["rows"].get(code, {})
         rows = [dict(zip(base["columns"], row, strict=True)) for row in base.get("rows", [])]
-        candidates = {
-            f"GSI-{row['共通ID']}": {
-                "id": f"GSI-{row['共通ID']}",
-                "latitude": row.get("緯度"),
-                "longitude": row.get("経度"),
+        candidates = {}
+        for row in reversed(rows):
+            facility_id = f"GSI-{row['共通ID']}"
+            point = coordinate(row.get("緯度"), row.get("経度"))
+            candidates[facility_id] = {
+                "id": facility_id,
+                "name": row.get("施設・場所名"),
+                "address": row.get("住所"),
+                "latitude": point[1] if point else None,
+                "longitude": point[0] if point else None,
             }
-            for row in reversed(rows)
-        }
         if region.municipal:
             municipal_facilities(region.municipal, recipe_path.parent, candidates, sources)
+        for facilities in region.facility_conditions:
+            municipal_facilities(
+                facilities.model_copy(update={"conditions_only": True}),
+                recipe_path.parent,
+                candidates,
+                sources,
+            )
+        emergency = (
+            emergency_places(region.emergency_places, recipe_path.parent, code, candidates, sources)
+            if region.emergency_places
+            else []
+        )
         selected = {
             key: item
             for key, item in candidates.items()
-            if item.get("source_id") or item.get("values_source_id")
+            if any(
+                item.get(field)
+                for field in (
+                    "source_id",
+                    "values_source_id",
+                    "coordinate_source_id",
+                    "emergency_ids",
+                )
+            )
         }
         hazards: dict[str, list] = {}
         for layer in region.hazards:
             hazards.setdefault(layer.kind, []).extend(
-                hazard_data(layer, recipe_path.parent, candidates, sources)
+                hazard_data(layer, recipe_path.parent, candidates, sources, code)
             )
         elevation = (
             elevation_data(region.elevation, recipe_path.parent, candidates, sources)
@@ -587,6 +896,12 @@ def prepare_open_data(recipe_path: Path, shelters: dict) -> dict:
             "shelter_sha256": shelters["index"]["sha256"],
             "population": population,
             "facilities": selected,
+            "emergency_places": emergency,
+            "emergency_register": (
+                {"source_id": region.emergency_places.source.id, "count": len(emergency)}
+                if region.emergency_places
+                else None
+            ),
             "hazards": hazards,
             "elevation": elevation,
         }

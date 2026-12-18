@@ -1699,6 +1699,7 @@ def _household_axes(
     valid: list[tuple[HouseholdSizeMix, tuple[str, ...]]] = []
     for candidate in _candidate_dimensions(rows, dimension_id):
         counts: dict[int, float] = {}
+        open_sizes: list[int] = []
         totals: list[str] = []
         source_ids: set[str] = set()
         for row in rows:
@@ -1706,7 +1707,7 @@ def _household_axes(
             if _is_total(label):
                 totals.append(label)
                 continue
-            match = re.fullmatch(r"(?:世帯人員が)?(\d+)\s*人(?:以上)?(?:世帯)?", label)
+            match = re.fullmatch(r"(?:世帯人員が)?(\d+)\s*人(以上)?(?:世帯)?", label)
             unit = (row.unit or "").casefold()
             if (
                 match is None
@@ -1733,8 +1734,10 @@ def _household_axes(
                 counts = {}
                 break
             counts[size] = float(round(scaled_count))
+            if match.group(2):
+                open_sizes.append(size)
             source_ids.add(row.source_id)
-        if counts and sum(counts.values()) > 0:
+        if counts and (not open_sizes or open_sizes == [max(counts)]) and sum(counts.values()) > 0:
             valid.append(
                 (
                     HouseholdSizeMix(size_weights=counts, source_ids=tuple(sorted(source_ids))),

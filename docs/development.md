@@ -409,16 +409,15 @@ pyproject.tomlでcoreと開発依存を固定しています。Anthropic SDKは�
 
 | 項目 | 入力 |
 | --- | --- |
-| `population` | e-Statの `axis`（`age` または `household`）、`table_id`、`area_code`、`period_code`、年齢などの `dimension`、固定する分類の `categories`。ビルド時の `ESTAT_APP_ID` を使います。オフラインでは、同じ表の `EStatProvider.fetch_table` が返す行を `observations_file` に渡せます。 |
+| `population` | e-Statの `axis`（`age` または `household`）、`table_id`、`area_code`、`period_code`、年齢などの `dimension`、固定する分類の `categories`。公開用の設定は `check` に単位・分類・基準値を指定し、両方の表で同じ自治体の `observations_file` を参照します。既存のローカル設定は `EStatProvider.fetch_table` 形式の行配列も読み込めます。 |
 | `municipal` | 自治体のCSVと、施設ID・名称・位置・指定区分等の `columns` 対応表。自治体標準オープンデータセット形式も、配布元の列名に合わせて指定します。共通IDがある行は `gsi_id` で照合し、独自IDの行は `designation` が `shelter_values` に一致する場合だけ追加します。面積は確認済みの延床面積（㎡）、備蓄は飲用水（mL）・食料（食）です。単位を変換する場合は事前に行います。 |
 | `hazards` | WGS84のGeoJSON Polygon/MultiPolygonと、区分値の `category_field`（コードを表示用区分へ変換する場合は `categories`）。 `kind` は `flood`、`inland_flood`、`tsunami`、`storm_surge`、`landslide`、`earthquake`。想定の異なる資料は別の出典IDにします。災害区域を照合できない場合や、区域と交差しなかった場合も、施設の安全性は判定しません。 |
 | `elevation` | GSI標高APIで施設地点を照会します。必要に応じて施設IDをキーとし、`latitude`、`longitude`、`elevation`、任意の `hsrc` を持つ取得済みJSONを `observations_file` に指定します。施設の床高には変換しません。 |
 
 CSVとGeoJSONにはローカルの `file` または公開データの直接URL `download_url` を指定します。
 ZIP、Shape形式、平面直角座標系の原本は事前に展開・変換してください。事前変換する場合も
-原典のURL・版を記録します。オンライン更新に失敗した場合はビルドを失敗させます。取得済みの
-ファイルを再使用する場合は、その取得版を明示します。ビルド時に取得・検証した資料のハッシュと
-地域スナップショットの版を、承認されたシナリオの根拠情報に残します。
+原典のURL・版を記録します。自治体・ハザード・標高の資料は既存どおり取得・検証します。人口統計の更新はサイトのビルド前に行います。
+検証した資料のハッシュと地域スナップショットの版を、承認されたシナリオの根拠情報に残します。
 
 ブラウザーは自治体コードを確定できたときに、地域情報と入力災害に対応するハザードのJSONを
 同時に取得します。台風では洪水・内水・高潮・土砂災害のうち配布されているファイルを読みます。
@@ -431,3 +430,74 @@ ZIP、Shape形式、平面直角座標系の原本は事前に展開・変換し
 `node native/wasm/tests/node_scenario_routes.mjs wasm-pkg` を使います。Nodeのテストは
 通信を模擬したプレビューの初回・再表示時間と読み込み回数も出力します。公開サイトの利用者向け
 通信時間を評価するときは、同一条件でブラウザーのNetwork計測と合わせて比較します。
+
+### 国勢調査の配信と更新
+
+公開ビルドは `--region-data deploy/region-data/census-2020.json` で、リポジトリにある
+墨田区（`13107`）と横浜市（`14100`）の検証済み人口統計を読み込みます。横浜市は市全体です。
+区の入力に市全体の統計は適用しません。標高やハザードを照合する構成では、同じ自治体の
+`population` にこの設定を組み込み、観測ファイルへの相対パスをその設定ファイルに合わせます。
+ブラウザーは同一オリジンの索引と対象自治体のJSONを読み、取得・検証に使うe-Stat APIは呼びません。
+出典記録には表ID・政府統計コード・調査年月・取得日時・適用範囲・分類・内容のSHA-256を含めます。
+画面の出典欄にe-Statの表へのリンクと避難所IF！による加工を明記します。[e-Stat 利用規約](https://www.e-stat.go.jp/terms-of-use)
+
+| 用途 | 令和2年国勢調査 人口等基本集計（政府統計コード `00200521`、2020年10月） |
+| --- | --- |
+| 年齢 | [表2-3-1（0003445097）](https://www.e-stat.go.jp/dbview?sid=0003445097)。`tab=2020_01` 人口、`cat01=0` 国籍総数、`cat02=0` 男女総数、`cat03` 年齢、単位は人。0～99歳は5歳階級。100歳以上は公式の再掲値 `R6` を1区分として使い、生成時の上限は120歳。互いに重なる再掲値と100歳以上の細分類は取得対象から外します。総数との照合には年齢不詳を含め、抽選の分母からは除きます。 |
+| 世帯 | [表6-3-1（0003445278）](https://www.e-stat.go.jp/dbview?sid=0003445278)。`tab=2020_16` 一般世帯数、`cat01` 世帯人員区分、単位は世帯。総数は照合に使い、1～9人と10人以上の件数で世帯サイズを抽選します。10人以上は生成上10人とします。 |
+
+時点コードは `2020000000`。区分コード・ラベル・単位・地域・時点・件数を検証し、抑制記号や
+欠測をゼロとして補いません。墨田区の110歳以上には `-` があったため、両自治体で公式の
+100歳以上の再掲値を採用しました。照合した値は次のとおりです。
+
+| 自治体 | 人口総数 | 0～4歳 | 15歳未満（3階級の和と再掲値） | 年齢不詳 | 一般世帯総数 | 1人世帯 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 墨田区 | 272,085 | 10,445 | 28,028 | 319 | 145,609 | 75,960 |
+| 横浜市 | 3,777,491 | 134,675 | 441,810 | 98,789 | 1,744,208 | 699,171 |
+
+人口総数は[表1-1-1（0003445078）](https://www.e-stat.go.jp/dbview?sid=0003445078)、
+一般世帯の総数・1～6人・7人以上（7～9人と10人以上の和）は
+[表10（0003445080）](https://www.e-stat.go.jp/dbview?sid=0003445080)の家族類型総数と
+両自治体で一致しました。年齢・世帯ともに採用区分の合計を公表総数と照合します。
+合成した避難者には自治体の分布を抽選の重みとして使い、既存の世帯テンプレートによる年齢・人数の
+制約を適用します。自治体全体の比率が単一避難所の生成結果にそのまま現れるとは限りません。
+Pythonでの観測値から重みへの変換と静的データは同じ関数を使います。Pythonの任意表の手動照会と
+公開版の検証済み2表では取得条件が異なります。既定モデルの人口生成は同じシードと重みで比較でき、
+個別の設定や取得日時を含むScenario全体の一致は保証しません。
+
+取得可能な環境で `ESTAT_APP_ID` を環境変数に設定し、次を実行します。Actionsの
+「e-Stat 疎通確認」は指定featureブランチで検証ファイルを更新した場合に実行され、確認済みの
+`<自治体コード>.json` を `estat-population` 成果物として出力します。Secretは取得ステップだけに渡します。
+通常のCIとサイトビルドは収録済みのJSONを使います。本番配信の入口は引き続き `main` です。
+
+```bash
+# e-Statから、表ごとに自治体をまとめて取得
+python scripts/update_estat_population.py deploy/region-data/census-2020.json
+
+# Actionsの成果物や別のPCで作成したJSONを展開して取り込む
+python scripts/update_estat_population.py deploy/region-data/census-2020.json --import-dir PATH
+```
+
+両方の表を検証できた自治体だけ、そのファイルを原子的に更新します。失敗した自治体の前回分は再利用
+されます。ビルド時に有効な前回分がない場合は、その自治体の年齢・世帯人数に合成人口の既定値を
+使い、避難所などの資料は通常どおり処理します。表や調査年を変更するときは、照合値と両表の
+観測ファイルを同じ変更で更新してください。
+
+#### featureブランチでの確認
+
+WASMのWeb用パッケージと例の `.shelterproj` を用意し、次のようにローカルで配信できます。
+`SITE_DIR` はリポジトリの外に置きます。 `/?project=census-check#scenario` で
+「東京都墨田区」、比較用に「神奈川県横浜市」または配信対象外の「東京都港区」を入力します。
+
+```bash
+python scripts/build_static_site.py "$SITE_DIR" --pkg "$WASM_WEB" --bundle "$SAMPLE_BUNDLE" \
+  --fetch-shelters --region-data deploy/region-data/census-2020.json
+python scripts/serve_static_site.py "$SITE_DIR" --port 3000
+```
+
+[Actionsでの実測](https://github.com/mizukidayo1025/HinanjoIF-Shelter_Sim-/actions/runs/50294156688)。
+すべてHTTP 200・`application/json`。`getStatsList` はキーなしでSTATUS 100・0件・1.035秒、
+キーありでSTATUS 0・1件・1.843秒。絞り込み後の `getStatsData` は年齢46件・0.531秒、
+世帯22件・0.987秒で、両方STATUS 0でした。Cloudの直接照会はキーなし・ありの順に
+HTTP 200・`text/html`・`Request Rejected`、1.49秒・1.16秒、Support ID
+`9226194283507358645`・`9226194283536421985` でした。

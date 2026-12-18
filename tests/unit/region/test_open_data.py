@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from support.core_research import shelter_index, shelter_rows
 
-from sheltersim.region.open_data import prepare_open_data
+from sheltersim.region.open_data import (
+    EStatReceipt,
+    Recipe,
+    population_for_region,
+    prepare_open_data,
+    verified_population,
+)
 
 
 def source(identifier):
@@ -134,3 +141,64 @@ def test_builds_scoped_public_snapshots_with_observed_inputs(tmp_path):
     recipe.write_text(json.dumps(spec), encoding="utf-8")
     with pytest.raises(ValueError, match="differs from the recipe"):
         prepare_open_data(recipe, shelters)
+
+
+CENSUS_RECIPE = Path(__file__).resolve().parents[3] / "deploy/region-data/census-2020.json"
+
+
+@pytest.fixture
+def census():
+    recipe = Recipe.model_validate_json(CENSUS_RECIPE.read_bytes())
+    region = recipe.regions["13107"]
+    receipt = CENSUS_RECIPE.parent / region.population[0].observations_file
+    return region, json.loads(receipt.read_bytes())
+
+
+def test_reviewed_census_normalizes_both_axes(census):
+    region, data = census
+    population, sources = verified_population(
+        region.population, "13107", EStatReceipt.model_validate(data)
+    )
+    bands = population["age_bands"]
+    assert (bands[0]["population_count"], bands[-1]["age_max"]) == (10445, 120)
+    assert sum(band["population_count"] for band in bands) == 272085 - 319
+    assert population["household_mix"]["size_weights"]["1"] == 75960
+    assert population["household_mix"]["size_weights"]["10"] == 16
+    assert sum(population["household_mix"]["size_weights"].values()) == 145609
+    assert {source["survey_month"] for source in sources.values()} == {"2020-10"}
+    assert {source["government_statistics_code"] for source in sources.values()} == {"00200521"}
+
+
+@pytest.mark.parametrize(
+    "fault", ["area", "area_label", "unit", "period", "class", "missing", "total"]
+)
+def test_reviewed_census_rejects_mismatched_or_incomplete_observations(census, fault):
+    region, data = census
+    rows = data["tables"]["0003445097"]
+    match fault:
+        case "area":
+            rows[0]["area_code"] = "14100"
+        case "area_label":
+            rows[0]["area_label"] = "横浜市"
+        case "unit":
+            rows[0]["unit"] = "世帯"
+        case "period":
+            rows[0]["period_code"] = "2015000000"
+        case "class":
+            rows[1]["category_codes"]["cat02"] = "1"
+        case "missing":
+            rows.pop(4)
+        case "total":
+            rows[4]["value"] += 1
+    with pytest.raises(ValueError):
+        verified_population(region.population, "13107", EStatReceipt.model_validate(data))
+
+
+def test_missing_or_invalid_receipt_leaves_both_axes_at_defaults(tmp_path, census):
+    region, data = census
+    assert population_for_region(region, "13107", tmp_path) == ({}, {})
+    path = tmp_path / region.population[0].observations_file
+    path.parent.mkdir()
+    del data["tables"]["0003445278"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert population_for_region(region, "13107", tmp_path) == ({}, {})

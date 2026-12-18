@@ -220,6 +220,10 @@ if (only.size === 0 || only.has("regional")) {
   assert.equal(preview.scenario.facilities.filter((facility) => facility.id.startsWith("accessible_toilet_")).length, 3);
   assert.equal(preview.scenario.provenance.population_generation.age_bands[0].population_count, 100);
   assert.deepEqual(preview.scenario.provenance.population_generation.household_mix.size_weights, { 1: 100 });
+  const people = Object.values(preview.scenario.model_configs.population.people);
+  assert.equal(people.length, 4);
+  assert.ok(people.every((person) => person.age_years >= 65 && person.age_years <= 69));
+  assert.equal(new Set(people.map((person) => person.household_id)).size, 4);
   assert.equal(preview.can_start, true, JSON.stringify(preview.approval_blockers));
   await routes.approve("regional", {
     preview_id: preview.preview_id, approved_hash: preview.approved_hash, approved: true, run_id: "run-regional",

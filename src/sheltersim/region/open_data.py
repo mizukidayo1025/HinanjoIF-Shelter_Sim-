@@ -67,6 +67,7 @@ class EStatCheck(RegionModel):
     applicability: str
     unit: Literal["人", "世帯"]
     labels: dict[str, str]
+    category_labels: dict[str, str] = Field(default_factory=dict)
     total: str
     excluded: tuple[str, ...] = ()
     references: dict[str, int]
@@ -76,7 +77,7 @@ class EStatCheck(RegionModel):
         if (
             self.total not in self.references
             or len(self.references) < 2
-            or not set(self.references) | set(self.excluded) <= self.labels.keys()
+            or not set(self.references).union(self.excluded) <= self.labels.keys()
             or self.total in self.excluded
         ):
             raise ValueError("provide a total and a representative cell from the official table")
@@ -268,6 +269,10 @@ def population_data(
                 or row.unit != check.unit
                 or row.category_labels.get(table.dimension) != check.labels[key]
                 or row.category_codes.keys() != set(table.categories) | {table.dimension}
+                or any(
+                    row.category_labels.get(axis) != label
+                    for axis, label in check.category_labels.items()
+                )
                 or not 0 <= row.value <= 1_000_000_000
                 or not row.value.is_integer()
                 for key, row in by_code.items()
@@ -290,6 +295,7 @@ def population_data(
             "applicability": check.applicability,
             "dimension": table.dimension,
             "categories": table.categories,
+            "category_labels": check.category_labels,
             "excluded_classes": {key: check.labels[key] for key in check.excluded},
         }
     add_source(

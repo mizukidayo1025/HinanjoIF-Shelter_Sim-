@@ -61,25 +61,18 @@ def main():
         return 1
     if measure("getStatsList", params, app_id) is None:
         return 1
-    if len(sys.argv) > 1:
-        for table_id in sys.argv[1:]:
-            if not table_id.isascii() or not table_id.isdecimal():
-                return 2
-            if measure("getStatsData", {"statsDataId": table_id, "cdArea": "13107,14100", "limit": "5"}, app_id) is None:
-                return 1
-    else:
-        for term in ("年齢（５歳階級）", "世帯人員"):
-            result = measure("getStatsList", {
-                "statsCode": "00200521", "surveyYears": "2020", "searchWord": term, "limit": "50",
-            }, app_id)
-            if result is None:
-                continue
-            tables = result.get("DATALIST_INF", {}).get("TABLE_INF", [])
-            for table in [tables] if isinstance(tables, dict) else tables:
-                title = table.get("TITLE")
-                if isinstance(title, dict):
-                    title = title.get("$")
-                print(json.dumps({"table_id": table.get("@id"), "title": title}, ensure_ascii=False))
+    for table_id in ("0003445077", "0003445078", "0003445079", "0003445080", "0003445278"):
+        doc = measure("getMetaInfo", {"statsDataId": table_id}, app_id)
+        if not doc:
+            continue
+        meta = doc["METADATA_INF"]
+        classes = meta["CLASS_INF"]["CLASS_OBJ"]
+        print("META", json.dumps(meta["TABLE_INF"], ensure_ascii=False))
+        for axis in classes:
+            choices = axis["CLASS"]
+            if axis["@id"] == "area":
+                choices = [row for row in choices if row["@code"] in {"13107", "14100", "14101"}]
+            print("CLASS", axis["@id"], json.dumps(choices, ensure_ascii=False))
     return 0
 
 

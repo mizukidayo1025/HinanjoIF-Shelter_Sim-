@@ -20,14 +20,14 @@ import fs from "node:fs";
 import assert from "node:assert/strict";
 const source = fs.readFileSync(process.argv[1], "utf8").replaceAll("\r\n", "\n");
 const body = source
-  .split("  async function previewScenario() {")[1]
+  .split("  async function previewScenario(selection = null, municipalityCode = null) {")[1]
   .split("  function sourceRows(")[0];
 const form = {
   municipality: "墨田区", disaster: "地震", evacuees: 100, duration_days: 7,
   field_origins: {municipality: "user", disaster: "user", evacuees: "user", duration_days: "user"},
 };
 const TEXT = "高齢者が多い。職員は8人。";
-async function preview(llm) {
+async function preview(llm, selection) {
   const calls = [];
   const state = {inputVersion: 1, llm};
   const nodes = {
@@ -48,14 +48,18 @@ async function preview(llm) {
       },
     }};
   };
-  const previewScenario = eval("(async function previewScenario() {" + body + ")");
-  await previewScenario();
+  const declaration = "(async function previewScenario(selection, municipalityCode) {";
+  const previewScenario = eval(declaration + body + ")");
+  await previewScenario(selection);
   return calls;
 }
 const path = "/api/v1/projects/p/scenario-preview";
 for (const llm of [null, {on: false}]) {
   assert.deepEqual(await preview(llm), [[path, {text: "", request: form}]]);
 }
+assert.deepEqual(await preview(null, "GSI-test"), [[path, {
+  text: "", request: form, selected_shelter_id: "GSI-test",
+}]]);
 assert.deepEqual(await preview({on: true}), [
   [path, {text: `${TEXT}\n入力欄の指定: 墨田区で、地震、100人、7日間`}],
   [path, {text: TEXT, request: {

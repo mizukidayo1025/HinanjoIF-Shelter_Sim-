@@ -202,7 +202,7 @@
                 <label
                   >📍 自治体<input
                     id="municipality"
-                    placeholder="例：墨田区"
+                    placeholder="例：東京都墨田区"
                     maxlength="160"
                     required /></label
                 ><label
@@ -211,6 +211,9 @@
                     <option>洪水</option>
                     <option>台風</option>
                     <option>津波</option>
+                    <option>内水氾濫</option>
+                    <option>高潮</option>
+                    <option>土砂災害</option>
                   </select></label
                 ><label
                   >♟ 避難者数<input
@@ -331,6 +334,17 @@
                   id="population-chart"
                   aria-label="生成された年齢構成"
                 ></canvas>
+              </div>
+              <div id="municipality-resolution" hidden>
+                <label for="preview-municipality-code">自治体候補</label>
+                <select id="preview-municipality-code"></select>
+                <button type="button" id="municipality-refresh">この自治体で再プレビュー</button>
+              </div>
+              <div id="regional-preview" hidden>
+                <label for="regional-shelter">指定避難所</label>
+                <select id="regional-shelter"></select>
+                <button type="button" id="regional-refresh">選択した施設で再プレビュー</button>
+                <div id="regional-evidence" aria-live="polite"></div>
               </div>
               <div id="facility-summary" class="stats-mini"></div>
               <details>

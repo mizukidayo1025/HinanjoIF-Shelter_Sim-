@@ -10,9 +10,8 @@
 //! (`constants.json`, written by `native/core/tools/scenario_constants.py` from Python's own
 //! values): the model configs every such request gets and the IDs Python's modules define.
 //!
-//! Only the default policies are built (the browser refuses others before, #295); a plan, a
-//! selected shelter, typed zone changes and coefficient overrides are not part of a screen
-//! request. Python's code order is kept wherever it decides a list's order or which record wins.
+//! Only the default policies are built (the browser refuses others before, #295); a plan,
+//! typed zone changes and coefficient overrides are not part of a screen request. Python's code order is kept wherever it decides a list's order or which record wins.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -420,7 +419,7 @@ pub fn assemble(parts: &Parts, service_warnings: impl FnOnce(&V) -> Result<Vec<S
     let facilities: Vec<V> = design.facilities.iter().map(|facility| facility.dump()).collect();
     let staff: Vec<V> = design.staff.iter().map(|member| member.dump()).collect();
     let researched_at = isoformat(&text(at(research, &["researched_at"])?, "researched_at")?);
-    let identity = map(vec![
+    let mut identity = map(vec![
         ("request", request.clone()),
         ("research_time", s(&researched_at)),
         ("geometry", geometry_dump.clone()),
@@ -433,6 +432,14 @@ pub fn assemble(parts: &Parts, service_warnings: impl FnOnce(&V) -> Result<Vec<S
         ("selected_shelter_id", V::Null),
         ("selected_shelter", V::Null),
     ]);
+    if let Some(regional) = opt(research, "open_data") {
+        if let Some(id) = opt(regional, "selected_shelter_id") {
+            insert(&mut identity, "selected_shelter_id", id.clone());
+        }
+        if let Some(version) = opt(regional, "version") {
+            insert(&mut identity, "regional_data_version", version.clone());
+        }
+    }
     let scenario_id = format!("region-{}", &sha256_hex(spaced_json(&identity)?.as_bytes())[..16]);
 
     // model_configs: the constants, the geometry and population, the generated context, the
@@ -758,7 +765,8 @@ fn provenance_and_assumptions(
     let population = parts.population;
     let initial_status = text(at(request, &["operational_conditions", "initial_resources", "status"])?, "status")?;
     let mut notes = Vec::new();
-    if initial_status == "unknown" {
+    let unknown_initial_stock = initial_status == "unknown" && parts.conditions.provisioning.is_some();
+    if unknown_initial_stock {
         notes.push(s("No starting food or water inventory was entered; the standard provisioning assumption was applied."));
     }
     notes.push(s("Synthetic profiles do not represent identifiable real people."));
@@ -799,7 +807,7 @@ fn provenance_and_assumptions(
         ("editable_facility_geometry", design.editable_geometry.dump()),
         ("review_required", V::Bool(true)),
         ("approval_blockers", blockers_value()),
-        ("unknown_initial_stock", V::Bool(initial_status == "unknown")),
+        ("unknown_initial_stock", V::Bool(unknown_initial_stock)),
         ("notes", V::List(notes)),
         ("region_research", research.clone()),
     ]);
@@ -1119,31 +1127,77 @@ fn refusal(error: Error) -> Refusal {
 /// standard shelter (#296), the population (#297), the conditions, the generated context and the
 /// service-capacity warnings (#298).
 pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -> std::result::Result<Preview, Refusal> {
-    use crate::scenario::conditions::{with_standard_provisioning, Conditions as Compilable, FacilityKind};
+    use crate::scenario::conditions::{with_standard_provisioning, Conditions as Compilable, FacilityKind, Stock};
     use crate::scenario::connections::connect_generated_context;
-    use crate::scenario::facility::{generate, FacilityRequest};
+    use crate::scenario::facility::{generate_with_reference, FacilityRequest};
     use crate::scenario::population::{generate_population, PopulationInput};
+    use crate::scenario::regional::RegionalInputs;
     use crate::scenario::request::InitialScenarioRequest;
+    use crate::scenario::request::InventoryStatus;
     use crate::scenario::service_capacity::service_capacity_warnings;
 
     let request = InitialScenarioRequest::of_json(request_json)?;
     let research: serde_json::Value = serde_json::from_slice(research_json).map_err(|error| Refusal::Invalid(format!("research is not JSON: {error}")))?;
+    let regional = RegionalInputs::read(&research).map_err(Refusal::Invalid)?;
+    let facility = regional.facility();
     let research = V::from_json(&research).ok_or_else(|| Refusal::Invalid("research holds a number the core cannot read".to_owned()))?;
-    let design = generate(&FacilityRequest {
-        population: request.evacuees,
-        gross_area_m2: request.gross_area_m2,
-        accessible_toilet_count: request.accessible_toilet_count,
-        staff_count: request.staff_count,
-        facility_conditions: request.facility_conditions.clone(),
-    })
+    let published_area = facility.and_then(|entry| entry.gross_area_m2);
+    let area_source = facility.filter(|_| published_area.is_some() && request.gross_area_m2.is_none()).map(|entry| entry.source_id.as_str());
+    let explicit_toilets = request.field_origins.iter().any(|(key, origin)| {
+        key == "accessible_toilet_count" && matches!(origin, crate::scenario::request::FieldOrigin::User | crate::scenario::request::FieldOrigin::LlmExtracted)
+    });
+    let published_toilets = facility.and_then(|entry| entry.accessible_toilet_count).filter(|_| !explicit_toilets && request.accessible_toilet_count == 1);
+    let mut design = generate_with_reference(
+        &FacilityRequest {
+            population: request.evacuees,
+            gross_area_m2: request.gross_area_m2.or(published_area),
+            accessible_toilet_count: published_toilets.unwrap_or(request.accessible_toilet_count),
+            staff_count: request.staff_count,
+            facility_conditions: request.facility_conditions.clone(),
+        },
+        area_source,
+        facility.and_then(|entry| entry.capacity),
+    )
     .map_err(refusal)?;
-    let population = generate_population(&PopulationInput::for_request(request.evacuees, request.seed)).map_err(Refusal::Invalid)?;
+    if let Some(entry) = facility {
+        for (subject, value) in [("facility_published_capacity", entry.capacity), ("accessible_toilet_count", published_toilets)] {
+            if let Some(value) = value {
+                design.observations.push(map(vec![
+                    ("subject", s(subject)),
+                    ("value", V::Int(value)),
+                    ("source_ids", V::List(vec![s(&entry.source_id)])),
+                    ("basis", s("published")),
+                ]));
+            }
+        }
+    }
+    let mut population_input = PopulationInput::for_request(request.evacuees, request.seed);
+    regional.apply_population(&mut population_input);
+    let population = generate_population(&population_input).map_err(Refusal::Invalid)?;
     let duration_minutes = request.duration_minutes();
-    let (conditions, provisioning) =
-        with_standard_provisioning(&request.operational_conditions, request.evacuees, duration_minutes, request.default_supply_start_day);
+    let entered = Compilable::of_request(&request.operational_conditions);
+    let published_stock = facility.filter(|entry| {
+        request.operational_conditions.initial_resources.status == InventoryStatus::Unknown && entry.water_ml.is_some() && entry.food_meal_units.is_some()
+    });
+    let (conditions, provisioning) = if let Some(entry) = published_stock {
+        (
+            Compilable {
+                initial_resources: Stock {
+                    status: InventoryStatus::Entered,
+                    water_ml: entry.water_ml,
+                    food_meal_units: entry.food_meal_units,
+                    source_ids: vec![entry.source_id.clone()],
+                    source_kind: "official",
+                },
+                scheduled: Vec::new(),
+            },
+            None,
+        )
+    } else {
+        with_standard_provisioning(&request.operational_conditions, request.evacuees, duration_minutes, request.default_supply_start_day)
+    };
     let kinds: Vec<FacilityKind> = design.facilities.iter().map(|item| FacilityKind { id: &item.id, kind: &item.kind }).collect();
     let compiled = conditions.compile(duration_minutes, &kinds).map_err(Refusal::Invalid)?;
-    let entered = Compilable::of_request(&request.operational_conditions);
     let compiled = Conditions {
         initial_stock: compiled.initial_stock.as_ref().map(|stock| stock.dump()),
         scheduled_events: compiled.scheduled_events,

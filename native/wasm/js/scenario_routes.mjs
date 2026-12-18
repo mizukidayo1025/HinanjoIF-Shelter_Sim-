@@ -38,6 +38,7 @@
 // #376. Values are written as Python's JSON: the core's bytes are put in as they
 // are, never parsed and written again by JS.
 
+import { integrateOpenData } from "./open_data.mjs";
 import { ApiError } from "./api_answers.mjs";
 import * as store from "./project_store.mjs";
 import { BrowserUnsupported, PyFloat, pyJson, pyStrip, research, researchRequest } from "./research.mjs";
@@ -155,8 +156,8 @@ export class ScenarioRoutes {
   /// `fetchJson`: the address search (research.mjs's default when undefined); `now()` and
   /// `newId()`: the clock and uuid4's hex (fixed in tests).
   /// `relay(path, init)`: a request to the site's LLM relay (same origin; tests answer it).
-  constructor({ wasm, tree, shelterIndex, shelterRows, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
-    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, fetchJson, now, newId, relay });
+  constructor({ wasm, tree, shelterIndex, shelterRows, regionData, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
+    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, regionData, fetchJson, now, newId, relay });
   }
 
   // ---- The text read with the LLM (#421) ----
@@ -345,26 +346,35 @@ export class ScenarioRoutes {
     }
     if (request === null) return answerJson({ can_start: false, missing_fields: missingFields, warnings: [...relayNotes, ...parseWarnings], draft_id: draftId });
     for (const name of PREVIEW_OPTIONAL) {
-      if (name !== "request" && name !== "draft_id" && document[name] !== undefined && document[name] !== null && !(name === "estat_category_codes" && !truthy(document[name]))) {
+      if (!["request", "draft_id", "selected_shelter_id"].includes(name) && document[name] !== undefined && document[name] !== null && !(name === "estat_category_codes" && !truthy(document[name]))) {
         throw unsupported(name);
       }
     }
     const index = this.shelterIndex ? await this.shelterIndex() : null;
     if (!index) throw unsupported("GSIの避難所一覧の索引がないサイト");
+    const selected = document.selected_shelter_id ?? null;
+    if (selected !== null && (typeof selected !== "string" || !/^(GSI|MUNI)-[A-Za-z0-9._:-]{1,64}$/.test(selected))) {
+      throw refused("invalid selected shelter identifier");
+    }
+    const regionalRequest = researchRequest(JSON.parse(request.text));
+    const fold = (value) => this.wasm.casefold(value);
+    const supplement = this.regionData
+      ? this.regionData(regionalRequest, index, fold).then((data) => ({ data }), () => ({ error: true }))
+      : Promise.resolve({});
     let researched;
     try {
-      researched = await research({
-        request: researchRequest(JSON.parse(request.text)),
-        now: this.now(),
-        index,
-        shelterRows: this.shelterRows,
-        casefold: (value) => this.wasm.casefold(value),
+      const result = await research({
+        request: regionalRequest, now: this.now(), index,
+        shelterRows: this.shelterRows, casefold: fold,
         ...(this.fetchJson ? { fetchJson: this.fetchJson } : {}),
       });
+      const { data, error } = await supplement;
+      researched = integrateOpenData(result, data, selected, error);
     } catch (error) {
       if (error instanceof BrowserUnsupported) throw unsupported(error.message);
       throw error;
     }
+    if (!researched) throw refused("選択した指定避難所をこの地域の出典から確認できません。");
     const requestText = request.text;
     let built;
     try {

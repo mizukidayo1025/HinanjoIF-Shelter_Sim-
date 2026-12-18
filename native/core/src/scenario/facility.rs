@@ -375,9 +375,17 @@ fn invalid(text: impl Into<String>) -> Error {
 /// is `Error::Value` with the text of what Python raises (pydantic's field checks are given in
 /// their own words, without pydantic's framing).
 pub fn generate(request: &FacilityRequest) -> Result<FacilityDesign> {
+    generate_with_reference(request, None, None)
+}
+
+pub(crate) fn generate_with_reference(
+    request: &FacilityRequest,
+    published_area_source: Option<&str>,
+    published_capacity: Option<i64>,
+) -> Result<FacilityDesign> {
     check_request(request)?;
     let population = request.population;
-    let area_source_ids: Vec<String> = if request.gross_area_m2.is_some() { vec![OPERATOR_AREA_SOURCE_ID.to_owned()] } else { Vec::new() };
+    let area_source_ids: Vec<String> = request.gross_area_m2.iter().map(|_| published_area_source.unwrap_or(OPERATOR_AREA_SOURCE_ID).to_owned()).collect();
     let (design, recognized) = zone_design(request)?;
     let gross_area = match request.gross_area_m2 {
         Some(area) => area,
@@ -395,7 +403,7 @@ pub fn generate(request: &FacilityRequest) -> Result<FacilityDesign> {
     let room_fraction = room_height_m / height_m;
     let sleeping_usable_area_m2 = gross_area * sleeping_share * room_fraction * 0.9;
     let area_capacity = (sleeping_usable_area_m2 / 3.5).floor() as i64;
-    let capacity_supported = area_capacity;
+    let capacity_supported = published_capacity.map_or(area_capacity, |capacity| capacity.min(area_capacity));
     let mut warnings: Vec<String> = Vec::new();
     if !widened_zones.is_empty() {
         warnings.push(format!(
@@ -458,7 +466,7 @@ pub fn generate(request: &FacilityRequest) -> Result<FacilityDesign> {
             ("subject", s("facility_gross_area_m2")),
             ("value", V::Float(gross_area)),
             ("source_ids", V::List(area_source_ids.iter().map(|id| s(id)).collect())),
-            ("basis", s("operator_entered")),
+            ("basis", s(if published_area_source.is_some() { "published" } else { "operator_entered" })),
         ]));
     }
     let assumptions = design_assumptions(AssumptionInputs {
@@ -731,7 +739,11 @@ fn design_assumptions(inputs: AssumptionInputs<'_>) -> Vec<V> {
         toilets,
     } = inputs;
     let minimum_generated_route_width = geometry.routes.iter().map(|route| route.width_m).reduce(py_min).unwrap_or(f64::INFINITY);
-    let area_basis = if area_source_ids.is_empty() { "planning_heuristic" } else { "operator_entered" };
+    let area_basis = match area_source_ids.first().map(String::as_str) {
+        None => "planning_heuristic",
+        Some(OPERATOR_AREA_SOURCE_ID) => "operator_entered",
+        Some(_) => "published",
+    };
     let assumptions = vec![
         map(vec![
             ("id", s(SYNTHETIC_FACILITY_SOURCE_ID)),

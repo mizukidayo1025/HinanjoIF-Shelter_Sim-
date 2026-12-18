@@ -418,6 +418,43 @@ def test_the_site_holds_the_shelter_index_and_rows_the_browser_s_research_reads(
         builder["shelter_files"](csv_path=csv_path)
 
 
+def test_site_publishes_a_shared_snapshot_and_separate_disaster_layers(
+    builder: dict[str, Any], site: tuple[Path, bytes, dict[str, Any]], tmp_path: Path
+) -> None:
+    base, _, _ = site
+    version = "c" * 64
+    output = tmp_path / "regional-site"
+    metadata = {
+        "schema_version": 1,
+        "municipality_code": "13107",
+        "name": "東京都墨田区",
+        "version": version,
+    }
+    from support.core_research import SHELTER_CSV
+
+    csv = tmp_path / "regional-shelters.csv"
+    csv.write_text(SHELTER_CSV, encoding="utf-8")
+    shelters = builder["shelter_files"](csv_path=csv)
+    summary = builder["build"](
+        output,
+        pkg=base / "browser" / "pkg",
+        bundles=[tmp_path / "sample.shelterproj"],
+        notices=NOTICES,
+        shelters=shelters,
+        open_data={"13107": metadata | {"hazards": {"flood": [], "tsunami": []}}},
+    )
+    assert summary["regional_municipalities"] == 1
+    assert (output / "browser" / "open_data.mjs").exists()
+    folder = output / "browser" / "region-data"
+    assert json.loads((folder / "index.json").read_text(encoding="utf-8"))["regions"] == {
+        "13107": {"name": "東京都墨田区", "version": version, "hazards": ["flood", "tsunami"]},
+    }
+    prefix = f"13107-{version}"
+    assert json.loads((folder / f"{prefix}.json").read_text(encoding="utf-8")) == metadata
+    layer = json.loads((folder / f"{prefix}-tsunami.json").read_text(encoding="utf-8"))
+    assert layer["version"] == version and layer["kind"] == "tsunami" and layer["rows"] == []
+
+
 def _package(root: Path, name: str, version: str, files: dict[str, str], **fields: Any) -> dict:
     """A package of `cargo metadata` whose directory holds `files`."""
     directory = root / f"{name}-{version}"

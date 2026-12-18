@@ -393,3 +393,41 @@ Project CLIでは、Project作成、確認済みScenario保存、Run作成、Bra
 ## packageと任意依存
 
 pyproject.tomlでcoreと開発依存を固定しています。Anthropic SDKは任意依存です（`llm`）。施設図面の取り込み（任意依存`plan-import`）は#376でなくしました。
+
+## ブラウザー版に地域の公開データを加える
+
+公開サイトのビルド時に `scripts/build_static_site.py --region-data <設定JSON>` を指定します。
+`--fetch-shelters` または `--shelter-csv` と組み合わせます。設定を省略したビルドは従来の
+国土地理院の避難所一覧を使います。指定避難所の候補を選んだときも、実際の開設・受入状況の
+確認は施設管理者が行います。
+
+設定JSONの `regions` に、国土地理院の共通IDと同じ五桁の自治体コードをキーとして、
+`name`（都道府県名を含む公式名）と次の項目を指定します。入力ファイルの相対パスは
+設定JSONを置いたディレクトリから解決します。各 `source` に `id`、`title`、`publisher`、
+公開資料の `url`、`edition`（調査年・版・想定条件など）、`license_note` を記録します。
+利用する資料と再配布条件はビルド担当者が確認します。
+
+| 項目 | 入力 |
+| --- | --- |
+| `population` | e-Statの `axis`（`age` または `household`）、`table_id`、`area_code`、`period_code`、年齢などの `dimension`、固定する分類の `categories`。ビルド時の `ESTAT_APP_ID` を使います。オフラインでは、同じ表の `EStatProvider.fetch_table` が返す行を `observations_file` に渡せます。 |
+| `municipal` | 自治体のCSVと、施設ID・名称・位置・指定区分等の `columns` 対応表。自治体標準オープンデータセット形式も、配布元の列名に合わせて指定します。共通IDがある行は `gsi_id` で照合し、独自IDの行は `designation` が `shelter_values` に一致する場合だけ追加します。面積は確認済みの延床面積（㎡）、備蓄は飲用水（mL）・食料（食）です。単位を変換する場合は事前に行います。 |
+| `hazards` | WGS84のGeoJSON Polygon/MultiPolygonと、区分値の `category_field`（コードを表示用区分へ変換する場合は `categories`）。 `kind` は `flood`、`inland_flood`、`tsunami`、`storm_surge`、`landslide`、`earthquake`。想定の異なる資料は別の出典IDにします。災害区域を照合できない場合や、区域と交差しなかった場合も、施設の安全性は判定しません。 |
+| `elevation` | GSI標高APIで施設地点を照会します。必要に応じて施設IDをキーとし、`latitude`、`longitude`、`elevation`、任意の `hsrc` を持つ取得済みJSONを `observations_file` に指定します。施設の床高には変換しません。 |
+
+CSVとGeoJSONにはローカルの `file` または公開データの直接URL `download_url` を指定します。
+ZIP、Shape形式、平面直角座標系の原本は事前に展開・変換してください。事前変換する場合も
+原典のURL・版を記録します。オンライン更新に失敗した場合はビルドを失敗させます。取得済みの
+ファイルを再使用する場合は、その取得版を明示します。ビルド時に取得・検証した資料のハッシュと
+地域スナップショットの版を、承認されたシナリオの根拠情報に残します。
+
+ブラウザーは自治体コードを確定できたときに、地域情報と入力災害に対応するハザードのJSONを
+同時に取得します。台風では洪水・内水・高潮・土砂災害のうち配布されているファイルを読みます。
+再プレビューは同じWorker内の取得結果を再利用します。データが用意されていない自治体や、
+取得できない資料は既存の警告とともに表示します。公開値の設備・備蓄は実在施設を選んだ場合だけ
+使用し、入力済みの面積・車いす対応トイレ数・在庫を優先します。備蓄は水・食料の両方を
+確認できる場合に使用します。ハザードと標高は参照情報で、必要な停止条件は運営者が設定します。
+
+回帰確認には `tests/unit/region/test_open_data.py` と、
+`node native/wasm/tests/node_scenario_routes.mjs wasm-pkg` を使います。Nodeのテストは
+通信を模擬したプレビューの初回・再表示時間と読み込み回数も出力します。公開サイトの利用者向け
+通信時間を評価するときは、同一条件でブラウザーのNetwork計測と合わせて比較します。

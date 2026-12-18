@@ -94,10 +94,11 @@
   // is read only with the API on, by the AI (its fieldset is disabled while off, and its value
   // is then not sent at all): the text with the form's basic conditions is read first, and its
   // request completed by the form's fields, which win.
-  async function previewScenario() {
+  async function previewScenario(selection = null, municipalityCode = null) {
     if (!$("scenario-form").reportValidity()) return;
     const version = state.inputVersion;
     let req = scenarioRequest();
+    if (municipalityCode) req.municipality_code = municipalityCode;
     const text = state.llm?.on === true ? $("scenario-text").value.trim() : "";
     await ensureProject(ownProject());
     if (text) {
@@ -127,7 +128,9 @@
         },
       };
     }
-    const result = await api(`${ownBase()}/scenario-preview`, { text, request: req });
+    const result = await api(`${ownBase()}/scenario-preview`, {
+      text, request: req, ...(selection ? { selected_shelter_id: selection } : {}),
+    });
     if (version !== state.inputVersion)
       throw new Error(
         "入力が変更されました。最新の条件で再プレビューしてください。",
@@ -164,6 +167,101 @@
       box.append(card);
     }
   }
+  function renderMunicipalityCandidates(research) {
+    const register = research?.shelter_register;
+    const candidates = register?.municipality_candidates ?? [];
+    const needsSelection = ["ambiguous_municipality", "unresolved_municipality"].includes(register?.status);
+    $("municipality-resolution").hidden = !needsSelection || candidates.length === 0;
+    $("preview-municipality-code").replaceChildren(...candidates.map((item) =>
+      new Option(`${item.municipality_name}（${item.municipality_code}）`, item.municipality_code)));
+  }
+  $("municipality-refresh").addEventListener("click", async () => {
+    const code = $("preview-municipality-code").value;
+    const candidate = state.preview?.research?.shelter_register?.municipality_candidates
+      ?.find((item) => item.municipality_code === code);
+    if (!candidate) return;
+    $("municipality").value = candidate.municipality_name;
+    invalidateScenario();
+    try {
+      await previewScenario(null, code);
+    } catch (error) {
+      $("blockers").replaceChildren(el("p", error.message, "warning-item"));
+    }
+  });
+  function renderRegionalPreview(preview) {
+    const research = preview.research;
+    renderMunicipalityCandidates(research);
+    const data = research?.open_data;
+    const shelters = research?.shelters?.filter((shelter) => shelter.designation_type === "designated_shelter") ?? [];
+    const selected = data?.selected_shelter_id ?? preview.scenario?.provenance?.selected_shelter?.id ?? "";
+    const current = shelters.find((shelter) => shelter.id === selected);
+    const select = $("regional-shelter");
+    const panel = $("regional-preview");
+    panel.hidden = !data && shelters.length === 0;
+    select.replaceChildren(new Option("標準の合成施設", ""), ...shelters.map((item) => new Option(item.name, item.id)));
+    select.value = selected;
+    $("regional-refresh").disabled = true;
+    const rows = $("regional-evidence");
+    rows.replaceChildren();
+    if (data?.age_bands || data?.household_mix) {
+      const used = [data.age_bands && "年齢階級", data.household_mix && "世帯人数"].filter(Boolean);
+      rows.append(el("p", `国勢調査の${used.join("・")}を合成人口の生成に使用しました。`));
+    }
+    if (!current) {
+      if (shelters.length) rows.append(el("p", "施設を選ぶと所在地のハザードと標高を確認できます。"));
+      return;
+    }
+    const facts = data?.facility_values?.[current.id] ?? {};
+    const units = { gross_area_m2: ["公表延床面積", " m²"], capacity: ["公表収容人数", "人"], accessible_toilet_count: ["公表車いす対応トイレ", "基"], water_ml: ["公表飲料水備蓄", " mL"], food_meal_units: ["公表食料備蓄", "食"] };
+    const observed = new Set((preview.facility_design?.observations ?? [])
+      .filter((item) => item.basis === "published").map((item) => item.subject));
+    const stockAdopted = preview.scenario?.initial_stock?.source_ids?.includes(facts.source_id);
+    const applied = {
+      gross_area_m2: observed.has("facility_gross_area_m2"),
+      capacity: observed.has("facility_published_capacity"),
+      accessible_toilet_count: observed.has("accessible_toilet_count"),
+      water_ml: stockAdopted, food_meal_units: stockAdopted,
+    };
+    for (const [key, [label, unit]] of Object.entries(units)) {
+      if (facts[key] !== undefined) {
+        rows.append(el("p", `${label} ${num(facts[key])}${unit}（${applied[key] ? "計算に使用" : "参照"}）`));
+      }
+    }
+    if ((facts.water_ml === undefined) !== (facts.food_meal_units === undefined)) {
+      rows.append(el("p", "水と食料の両方を確認できないため、公表備蓄は初期在庫に採用していません。"));
+    }
+    const elevation = data?.elevation?.[current.id];
+    rows.append(el("p", elevation ? `施設地点の地盤標高 ${num(elevation.metres)} m（${elevation.resolution}）` : "施設地点の標高データは確認できませんでした。"));
+    const labels = { flood: "洪水", inland_flood: "内水氾濫", tsunami: "津波", storm_surge: "高潮", landslide: "土砂災害", earthquake: "地震" };
+    const matching = (data?.hazards ?? []).filter((item) => item.facility_id === current.id);
+    for (const item of matching) {
+      const title = research.sources.find((source) => source.id === item.source_id)?.title ?? item.source_id;
+      const result = item.status === "intersects" ? item.categories.join("、") : "収録された区域との交差を確認できませんでした（安全性は未確認）";
+      rows.append(el("p", `${labels[item.kind]}（${title}） ${result}`));
+    }
+    for (const kind of data?.expected_hazards ?? []) {
+      if (!matching.some((item) => item.kind === kind)) rows.append(el("p", `${labels[kind]}の施設地点データは未取得です。`));
+    }
+    if (!data?.expected_hazards?.length) rows.append(el("p", "この施設のハザード照合データは未取得です。"));
+  }
+  $("regional-shelter").addEventListener("change", () => {
+    const p = state.preview;
+    const selected = p?.research?.open_data?.selected_shelter_id ?? p?.scenario?.provenance?.selected_shelter?.id ?? "";
+    $("regional-refresh").disabled = !p || $("regional-shelter").value === selected;
+    $("scenario-check").checked = false;
+    $("scenario-check").disabled = !p?.can_start || $("regional-shelter").value !== selected;
+    controls();
+  });
+  $("regional-refresh").addEventListener("click", async () => {
+    const selected = $("regional-shelter").value;
+    const code = state.preview?.request?.municipality_code;
+    invalidateScenario();
+    try {
+      await previewScenario(selected || null, code);
+    } catch (error) {
+      $("blockers").replaceChildren(el("p", error.message, "warning-item"));
+    }
+  });
   function renderPreview() {
     const p = state.preview;
     if (!p) return;
@@ -244,6 +342,7 @@
       );
       $("input-origins").append(row);
     }
+    renderRegionalPreview(p);
     sourceRows($("preview-sources"), [
       ...(p.research?.sources || []),
       ...(s.provenance?.sources || []),

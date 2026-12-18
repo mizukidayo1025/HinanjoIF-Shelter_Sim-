@@ -30,6 +30,7 @@
 //               { type: "installed", id, installed, ms } or { type: "install-failed", id, message };
 //               { type: "stats", id, stats } for { type: "stats", id } (checks).
 
+import { regionalLoader } from "./open_data.mjs";
 import { BrowserApi, checkExamples, exampleHeld, installSample, markerExamples, openStore, SAMPLE_MARKER } from "./browser_api.mjs";
 import { recoverInterrupted } from "./compute.mjs";
 import { opfsTree } from "./project_store.mjs";
@@ -183,13 +184,25 @@ async function start(examplesUrl) {
     }
     return rowsByCode.get(code);
   };
+  const loadRegionData = regionalLoader(async (path) => {
+    const options = path === "index.json" ? { cache: "no-cache" } : {};
+    const response = await fetch(new URL(`./region-data/${path}`, import.meta.url), options);
+    if (response.status === 404 && path === "index.json") return null;
+    if (!response.ok) throw Error("regional data request failed");
+    return response.json();
+  });
   const api = new BrowserApi({
     wasm,
     tree,
     quota: async () => (await navigator.storage.estimate()).quota ?? null,
     locked,
     branchLock,
-    scenario: { shelterIndex, shelterRows },
+    scenario: {
+      shelterIndex, shelterRows,
+      regionData: (request, index, fold) => index.regional_data === true
+        ? loadRegionData(request, index, fold)
+        : Promise.resolve(null),
+    },
   });
   return { api, wasm, listed, install, ms: performance.now() - started };
 }

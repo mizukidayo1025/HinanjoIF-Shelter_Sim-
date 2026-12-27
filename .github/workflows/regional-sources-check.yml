@@ -26,10 +26,10 @@ jobs:
         env:
           ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: nationwide-census
           path: regional-census/
-        if: ${{ !cancelled() }}
           if-no-files-found: error
           retention-days: 7
   acquire:

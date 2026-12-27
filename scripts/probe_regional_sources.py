@@ -53,7 +53,6 @@ def main():
         "hazard-raster-util.js": "https://disaportal.gsi.go.jp/maps/js/rasterUtil.js",
         "hazard-maps.js": "https://disaportal.gsi.go.jp/maps/js/hazardmaps.js",
         "daito-flood.png": "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/17/114921/52043.png",
-        "daito-inland.png": "https://disaportaldata.gsi.go.jp/raster/02_naisui_data/17/114921/52043.png",
     })
     sources.update({name: "https://disaportal.gsi.go.jp/hazardmapportal/hazardmap/copyright/img/" + name
                     for name in ('dosha_kiken.png', 'keikai_dosekiryu.png', 'keikai_jisuberi.png', 'keikai_kyukeisya.png', 'naisui_legend.png', 'shinsui_legend3.png')})

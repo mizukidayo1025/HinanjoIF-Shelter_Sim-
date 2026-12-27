@@ -1,0 +1,20 @@
+name: 地域の公式資料を確認
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/region-open-data-preview]
+    paths:
+      - .github/workflows/regional-sources-check.yml
+      - scripts/probe_regional_sources.py
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/probe_regional_sources.py

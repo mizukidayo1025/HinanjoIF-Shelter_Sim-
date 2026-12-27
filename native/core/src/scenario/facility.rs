@@ -405,9 +405,7 @@ pub(crate) fn generate_with_reference(
     let room_fraction = room_height_m / height_m;
     let sleeping_usable_area_m2 = gross_area * sleeping_share * room_fraction * 0.9;
     let area_capacity = (sleeping_usable_area_m2 / 3.5).floor() as i64;
-    let reference_capacity = published_sleeping_area
-        .map(|area| (area / 3.5).floor() as i64)
-        .unwrap_or(area_capacity);
+    let reference_capacity = published_sleeping_area.map(|area| (area / 3.5).floor() as i64).unwrap_or(area_capacity);
     let capacity_supported = area_capacity.min(reference_capacity).min(published_capacity.unwrap_or(area_capacity));
     let mut warnings: Vec<String> = Vec::new();
     if !widened_zones.is_empty() {
@@ -625,7 +623,13 @@ fn lay_out_zones(
 }
 
 /// The service counts, the toilets (capped at 20) and the facilities, by ID.
-fn standard_facilities(request: &FacilityRequest, population: i64, design: &ZoneDesign, warnings: &mut Vec<String>, published_water_stations: Option<i64>) -> (ServiceCounts, i64, Vec<Facility>) {
+fn standard_facilities(
+    request: &FacilityRequest,
+    population: i64,
+    design: &ZoneDesign,
+    warnings: &mut Vec<String>,
+    published_water_stations: Option<i64>,
+) -> (ServiceCounts, i64, Vec<Facility>) {
     let mut counts = standard_service_counts(population);
     if let Some(units) = published_water_stations {
         counts.water_station = units;

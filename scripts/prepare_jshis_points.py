@@ -47,7 +47,8 @@ def capture(layer, points):
             try:
                 raw[grid] = json.loads(read(url, 512_000))
             except HTTPError as error:
-                raise ValueError(f"{source} {key}: HTTP {error.code} {error.read(384).decode(errors='replace')}") from None
+                detail = error.read(384).decode(errors="replace")
+                raise ValueError(f"{source} {key}: HTTP {error.code} {detail}") from None
         data = raw[grid]
         expected = "Y2024" if endpoint == PROBABILITY else "V4"
         if (
@@ -77,7 +78,8 @@ def capture(layer, points):
             if not 0 < speed <= 2000 or not 0 < gain <= 30 or not props["JNAME"].strip():
                 raise ValueError("invalid surface ground properties")
             labels = [
-                f"{props['JNAME']}、AVS30 {speed} m/s、最大速度増幅率 {gain}（250 mメッシュ {mesh}）"
+                f"{props['JNAME']}、AVS30 {speed} m/s、"
+                f"最大速度増幅率 {gain}（250 mメッシュ {mesh}）"
             ]
         observations[key] = {
             "latitude": latitude,

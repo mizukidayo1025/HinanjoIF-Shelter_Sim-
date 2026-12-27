@@ -1542,15 +1542,14 @@ pub(crate) fn schedule_initial_zone_closures(world: &mut World, conditions: &V) 
     let mut effects = Vec::new();
     for condition in conditions {
         let V::Map(fields) = condition else { return refuse("initial zone closure must be an object") };
-        let (Some(V::Str(zone)), Some(V::Int(start)), Some(V::Int(end))) =
-            (fields.get("zone_id"), fields.get("start_minute"), fields.get("end_minute"))
-        else { return refuse("initial zone closure needs a zone and integer times") };
+        let (Some(V::Str(zone)), Some(V::Int(start)), Some(V::Int(end))) = (fields.get("zone_id"), fields.get("start_minute"), fields.get("end_minute")) else {
+            return refuse("initial zone closure needs a zone and integer times");
+        };
         if *start < 0 || start >= end || *end >= duration || matches!(zone.as_ref(), "intake" | "corridor") {
             return refuse("invalid initial zone closure target or window");
         }
-        let mut entries: Vec<_> = rows.zone_edges.iter()
-            .filter(|(_, edge)| edge.to_zone_id == *zone && edge.from_zone_id != *zone)
-            .map(|(id, _)| id.clone()).collect();
+        let mut entries: Vec<_> =
+            rows.zone_edges.iter().filter(|(_, edge)| edge.to_zone_id == *zone && edge.from_zone_id != *zone).map(|(id, _)| id.clone()).collect();
         entries.sort();
         if entries.is_empty() || effects.len() + entries.len() > MAX_EFFECTS {
             return refuse("unknown zone or too many initial route closures");
@@ -1560,10 +1559,16 @@ pub(crate) fn schedule_initial_zone_closures(world: &mut World, conditions: &V) 
                 effect_id: format!("entry-{:03}", effects.len()).into(),
                 op: "set_route_access".into(),
                 target_selector: Selector { kind: "route".into(), target_id: Some(route), candidate_ids: Vec::new() },
-                start_minute: *start, end_minute: Some(*end), guard: None,
+                start_minute: *start,
+                end_minute: Some(*end),
+                guard: None,
                 parameters: crate::initial::vmap([("accessible", V::Bool(false))]),
-                units: "route_access".into(), source_id: crate::scenario::request::OPERATOR_CONDITION_SOURCE_ID.into(),
-                assumption_ids: Vec::new(), policy_dependencies: Vec::new(), causation_id: None, reversible: true,
+                units: "route_access".into(),
+                source_id: crate::scenario::request::OPERATOR_CONDITION_SOURCE_ID.into(),
+                assumption_ids: Vec::new(),
+                policy_dependencies: Vec::new(),
+                causation_id: None,
+                reversible: true,
             });
         }
     }
@@ -1572,10 +1577,18 @@ pub(crate) fn schedule_initial_zone_closures(world: &mut World, conditions: &V) 
         return Ok(());
     }
     let program = EffectProgram {
-        program_id: "scenario-zone-entry-restrictions".into(), narrative: "Operator-approved zone entry restrictions".into(),
-        source_text: "Initial Scenario zone closures".into(), simulation_start_minute: 0, effects, assumptions: Vec::new(),
-        support_mode: "native".into(), compiler_provenance: Provenance {
-            compiler_kind: "offline_rule".into(), compiler_version: "initial-zone-closures-v1".into(), model_id: None, prompt_hash: None,
+        program_id: "scenario-zone-entry-restrictions".into(),
+        narrative: "Operator-approved zone entry restrictions".into(),
+        source_text: "Initial Scenario zone closures".into(),
+        simulation_start_minute: 0,
+        effects,
+        assumptions: Vec::new(),
+        support_mode: "native".into(),
+        compiler_provenance: Provenance {
+            compiler_kind: "offline_rule".into(),
+            compiler_version: "initial-zone-closures-v1".into(),
+            model_id: None,
+            prompt_hash: None,
         },
     };
     schedule_on(world, &program)?;

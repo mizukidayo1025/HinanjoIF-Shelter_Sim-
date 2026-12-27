@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::value::V;
 use super::outages::{read_outages, Outage};
+use crate::value::V;
 
 /// The source of operator-entered conditions (`region/conditions.py`).
 pub const OPERATOR_CONDITION_SOURCE_ID: &str = "SRC-OPERATOR-INITIAL-CONDITIONS";

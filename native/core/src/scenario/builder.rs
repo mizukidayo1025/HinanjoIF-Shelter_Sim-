@@ -743,11 +743,10 @@ fn add_condition_sources(conditions: &Conditions, source_records: &mut IndexMap<
     }
     if let Some(config) = compiled.get("infrastructure") {
         let id = text(at(config, &["source_id"])?, "infrastructure source ID")?;
-        source_records.insert(id.clone(), map(vec![
-            ("id", s(&id)),
-            ("title", s("Operator-specified power dependencies in the synthetic facility")),
-            ("source_kind", s("assumption")),
-        ]));
+        source_records.insert(
+            id.clone(),
+            map(vec![("id", s(&id)), ("title", s("Operator-specified power dependencies in the synthetic facility")), ("source_kind", s("assumption"))]),
+        );
     }
     Ok(())
 }
@@ -1204,7 +1203,12 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
                     status: InventoryStatus::Entered,
                     water_ml: entry.water_ml,
                     food_meal_units: entry.food_meal_units,
-                    source_ids: [entry.source_for("water_ml"), entry.source_for("food_meal_units")].into_iter().map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+                    source_ids: [entry.source_for("water_ml"), entry.source_for("food_meal_units")]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                     source_kind: "official",
                 },
                 scheduled: Vec::new(),
@@ -1221,11 +1225,7 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
     if !request.operational_conditions.outages.is_empty() {
         let id = crate::scenario::request::OPERATOR_CONDITION_SOURCE_ID;
         if !condition_sources.iter().any(|source| record_id(source) == id) {
-            condition_sources.push(map(vec![
-                ("id", s(id)),
-                ("title", s("Operator-entered initial shelter conditions")),
-                ("source_kind", s("operator")),
-            ]));
+            condition_sources.push(map(vec![("id", s(id)), ("title", s("Operator-entered initial shelter conditions")), ("source_kind", s("operator"))]));
         }
     }
     let compiled = Conditions {

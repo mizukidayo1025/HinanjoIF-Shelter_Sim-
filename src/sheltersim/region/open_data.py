@@ -455,10 +455,16 @@ def municipal_facilities(
             facility = candidates[facility_id]
             if config.conditions_only and (
                 (mapped.get("name") and mapped["name"] != facility["name"])
-                or (mapped.get("address") and canonical_address(mapped["address"])
-                    != canonical_address(facility.get("address")))
+                or (
+                    mapped.get("address")
+                    and canonical_address(mapped["address"])
+                    != canonical_address(facility.get("address"))
+                )
             ):
-                raise ValueError(f"{facility_id}: facility conditions conflict with the registered name or address")
+                raise ValueError(
+                    f"{facility_id}: facility conditions conflict "
+                    "with the registered name or address"
+                )
             if place is not None:
                 old = coordinate(facility["latitude"], facility["longitude"])
                 if old is not None and math.dist(old, place) > 0.0001:

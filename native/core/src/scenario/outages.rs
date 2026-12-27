@@ -110,14 +110,19 @@ pub(crate) fn append_outages(
         closures.push(outage.dump());
         equipment.extend(facilities.iter().filter(|item| item.zone_id == *zone).filter_map(|item| {
             let units = item.working_units.unwrap_or(item.capacity);
-            (units > 0).then(|| (input_index, Outage {
-                kind: Kind::FacilityOutage,
-                facility_id: Some(item.id.clone()),
-                zone_id: None,
-                start_minute: outage.start_minute,
-                end_minute: outage.end_minute,
-                units_out: Some(units),
-            }))
+            (units > 0).then(|| {
+                (
+                    input_index,
+                    Outage {
+                        kind: Kind::FacilityOutage,
+                        facility_id: Some(item.id.clone()),
+                        zone_id: None,
+                        start_minute: outage.start_minute,
+                        end_minute: outage.end_minute,
+                        units_out: Some(units),
+                    },
+                )
+            })
         }));
     }
     if !closures.is_empty() {

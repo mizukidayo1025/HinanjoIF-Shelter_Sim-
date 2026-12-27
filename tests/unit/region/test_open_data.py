@@ -299,7 +299,6 @@ def test_municipal_conditions_need_a_unique_verified_crosswalk(tmp_path):
         municipal_facilities(crosswalk, tmp_path, {"GSI-A": match.copy()}, {})
 
 
-
 def test_point_receipt_does_not_follow_an_id_when_its_location_changes(tmp_path):
     from sheltersim.region.open_data import HazardLayer, hazard_data
 

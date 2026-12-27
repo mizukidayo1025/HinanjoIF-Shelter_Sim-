@@ -131,7 +131,6 @@ impl RegionalInputs {
     }
 }
 
-
 impl PublishedFacility {
     pub(crate) fn source_for(&self, key: &str) -> &str {
         self.value_sources.get(key).unwrap_or(&self.source_id)

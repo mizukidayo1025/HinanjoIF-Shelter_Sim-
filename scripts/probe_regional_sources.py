@@ -49,6 +49,12 @@ def main():
         "matsusaka-shelters.csv": "https://data.bodik.jp/dataset/14e2a0ea-0507-4ab7-a37b-2b921a8c990b/resource/d438b3d7-03dc-4305-a98c-7eb0e7a6cde4/download/evacuation-shelter.csv",
         "hikone-stocks.csv": "https://data.bodik.jp/dataset/c85e2a0d-7822-4a42-aa08-1c8677983c93/resource/6c45fdf3-0363-4cf9-b1b8-5280513df2c6/download/saigai_bichiku_list_20260331.csv",
     }
+    sources.update({
+        "hazard-raster-util.js": "https://disaportal.gsi.go.jp/maps/js/rasterUtil.js",
+        "hazard-maps.js": "https://disaportal.gsi.go.jp/maps/js/hazardmaps.js",
+        "daito-flood.png": "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/17/114921/52043.png",
+        "daito-inland.png": "https://disaportaldata.gsi.go.jp/raster/02_naisui_data/17/114921/52043.png",
+    })
     # Fetch the two files from BODIK serially to avoid parallel requests to that host.
     municipal = {name: url for name, url in sources.items() if url.startswith("https://data.bodik.jp/")}
     other = {name: url for name, url in sources.items() if name not in municipal}

@@ -9,6 +9,7 @@ on:
       - scripts/probe_regional_sources.py
       - scripts/prepare_jshis_points.py
       - scripts/prepare_national_census.py
+      - scripts/probe_estat.py
 
 permissions:
   contents: read

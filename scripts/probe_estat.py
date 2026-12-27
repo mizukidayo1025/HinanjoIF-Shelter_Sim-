@@ -18,7 +18,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def measure(method, params, app_id=None):
+def measure(method, params, app_id=None, *, allow_empty=False):
     report = {"method": method, "authenticated": bool(app_id)}
     if app_id:
         params = params | {"appId": app_id}
@@ -65,7 +65,8 @@ def measure(method, params, app_id=None):
         report["error"] = type(error).__name__
     report["seconds"] = round(time.monotonic() - start, 3)
     print(json.dumps(report, ensure_ascii=False), flush=True)
-    return document if report.get("api_status") == 0 else None
+    status = report.get("api_status")
+    return document if status == 0 or (allow_empty and status == 1) else None
 
 
 def main():

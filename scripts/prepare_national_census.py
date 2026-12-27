@@ -77,9 +77,16 @@ def capture(table, key, areas=None):
     rows = defaultdict(dict)
     start = 1
     while True:
-        document = measure("getStatsData", dict(params, startPosition=start), key)
+        for _ in range(2):
+            document = measure(
+                "getStatsData", dict(params, startPosition=start), key, allow_empty=is_age
+            )
+            if document is not None:
+                break
         if document is None:
-            raise ValueError("e-Stat rejected the request")
+            raise ValueError(f"e-Stat rejected census table {table}")
+        if int(document["RESULT"]["STATUS"]) == 1 and is_age and start == 1:
+            return {}  # The selected municipality keys have no rows in this table.
         data = document["STATISTICAL_DATA"]
         meta = data["TABLE_INF"]
         if (meta["@id"], meta["STAT_NAME"]["@code"], str(meta["SURVEY_DATE"])) != (

@@ -647,6 +647,7 @@ python scripts/prepare_population_mesh.py 500m_mesh_2024_SHP.zip \
 python scripts/prepare_national_census.py deploy/region-data/population/japan-2020.json.gz
 ```
 
+利用者向けのe-Stat API利用クレジットは、シナリオのプレビューにある「出典・基準値・モデルの仮定」で確認できます。
 人口更新に使うGitHub Secretは取得ジョブに限ります。出典台帳には国勢調査の調査時点と表IDを
 保存します。追加の全国年齢データは市区町村の公表集計を使い、75歳以上は一つの区分、
 年齢不詳は対象外です。既に照合済みのより細かい自治体統計は優先されます。

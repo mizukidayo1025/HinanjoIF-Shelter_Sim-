@@ -554,6 +554,20 @@ def test_the_notices_of_the_repository_s_wasm_name_every_crate_it_links(
     assert b"Rust Standard Library" in notices["THIRD-PARTY-NOTICES-rust-library.html"]
 
 
+def test_browser_built_site_shows_estat_credit_in_scenario_sources(
+    site: tuple[Path, bytes, dict[str, Any]],
+) -> None:
+    output, _, _ = site
+    html = (output / "index.html").read_text(encoding="utf-8")
+    evidence = html.split("<summary>出典・基準値・モデルの仮定</summary>", 1)[1]
+    notice = evidence.split("</details>", 1)[0]
+    assert (
+        "このサービスは、政府統計総合窓口(e-Stat)のAPI機能を使用していますが、"
+        "サービスの内容は国によって保証されたものではありません。"
+    ) in notice
+    assert '<p class="fine" id="estat-credit">' in notice
+
+
 def test_the_published_config_answers_the_site_s_paths_as_the_local_server_does(
     site: tuple[Path, bytes, dict[str, Any]], builder: dict[str, Any]
 ) -> None:

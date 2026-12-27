@@ -4364,3 +4364,25 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   .timeline-panel #events { grid-template-columns:1fr; }
   .report-branch-control select, .compare-branch-control select { width:auto; max-width:48vw; }
 }
+
+.regional-mesh-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  max-width: 23rem;
+  margin: 0.5rem 0;
+}
+
+.regional-mesh-grid span {
+  padding: 0.35rem 0.1rem;
+  text-align: center;
+  color: #132f4f;
+  background: color-mix(in srgb, #579ad9 var(--mesh-strength, 0%), #f3f7fa);
+  font-variant-numeric: tabular-nums;
+}
+
+.regional-mesh-selected {
+  outline: 2px solid #183d62;
+  outline-offset: -2px;
+  font-weight: 700;
+}

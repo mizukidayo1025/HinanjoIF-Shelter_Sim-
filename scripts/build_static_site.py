@@ -444,6 +444,8 @@ def build(
     branch_id: str = "main",
     part_mib: int = 16,
     shelters: dict[str, Any] | None = None,
+    open_data: dict[str, Any] | None = None,
+    national_data: Path | None = None,
     notices: dict[str, bytes],
     version: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -474,6 +476,8 @@ def build(
         run_id = runs[0]
     elif run_id not in runs:
         raise ValueError(f"the bundle has no Run {run_id}")
+    if (open_data or national_data) and shelters is None:
+        raise ValueError("regional data requires the shelter index used to prepare it")
     output.mkdir(parents=True, exist_ok=True)
     for name in SCREEN_FILES:
         shutil.copyfile(STATIC / name, output / name)
@@ -487,10 +491,20 @@ def build(
         shutil.copyfile(JS / name, output / "browser" / name)
     for name in PKG_FILES:
         shutil.copyfile(pkg / name, output / "browser" / "pkg" / name)
+    national = {}
+    if national_data is not None:
+        from sheltersim.region.national_data import publish_national_data
+
+        national = {"point": True, **publish_national_data(national_data, output / "browser")}
     if shelters is not None:
         (output / "browser" / SHELTER_INDEX).write_text(
             json.dumps(
-                shelters["index"], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                shelters["index"]
+                | ({"regional_data": True} if open_data else {})
+                | ({"national_data": national} if national else {}),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
             ),
             encoding="utf-8",
         )
@@ -500,6 +514,32 @@ def build(
                 json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
                 encoding="utf-8",
             )
+    if open_data:
+        from sheltersim.region.open_data import encode
+
+        data_dir = output / "browser" / "region-data"
+        data_dir.mkdir()
+        versions = {}
+        for code, document in open_data.items():
+            version_id = document["version"]
+            prefix = f"{code}-{version_id}"
+            published = {key: value for key, value in document.items() if key != "hazards"}
+            (data_dir / f"{prefix}.json").write_bytes(encode(published))
+            for kind, rows in document["hazards"].items():
+                layer = {
+                    "schema_version": 1,
+                    "version": version_id,
+                    "municipality_code": code,
+                    "kind": kind,
+                    "rows": rows,
+                }
+                (data_dir / f"{prefix}-{kind}.json").write_bytes(encode(layer))
+            versions[code] = {
+                "name": document["name"],
+                "version": version_id,
+                "hazards": sorted(document["hazards"]),
+            }
+        (data_dir / "index.json").write_bytes(encode({"schema_version": 1, "regions": versions}))
     (output / "sample").mkdir()
     manifests = [split_bundle(bundle, output / "sample", part_mib * 2**20) for bundle in bundles]
     # The list of examples the home offers (#411), in the bundles' order; the browser fetches one
@@ -566,6 +606,7 @@ def build(
             | {"parts": len(manifest["parts"])}
             for manifest in manifests
         ],
+        "regional_municipalities": len(open_data or {}),
         "shelter_index": None
         if shelters is None
         else {
@@ -612,7 +653,15 @@ def main() -> int:
         action="store_true",
         help="download the GSI national shelter CSV now (11.7 MB)",
     )
+    parser.add_argument(
+        "--region-data",
+        type=Path,
+        metavar="RECIPE",
+        help="build validated regional snapshots from a recipe and the selected shelter CSV",
+    )
     arguments = parser.parse_args()
+    from sheltersim.region.providers import RegionProviderError
+
     try:
         shelters = shelter_files(
             csv_path=arguments.shelter_csv,
@@ -624,6 +673,13 @@ def main() -> int:
                 "no shelter index: the site's Scenario preview answers browser_unsupported",
                 file=sys.stderr,
             )
+        open_data = None
+        if arguments.region_data is not None:
+            from sheltersim.region.open_data import prepare_open_data
+
+            if shelters is None:
+                raise ValueError("--region-data requires --fetch-shelters or --shelter-csv")
+            open_data = prepare_open_data(arguments.region_data, shelters)
         notices = third_party_notices()
         summary = build(
             arguments.output,
@@ -633,9 +689,13 @@ def main() -> int:
             branch_id=arguments.branch,
             part_mib=arguments.part_mib,
             shelters=shelters,
+            open_data=open_data,
+            national_data=arguments.region_data.parent / "population"
+            if arguments.region_data
+            else None,
             notices=notices,
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RegionProviderError) as error:
         print(error, file=sys.stderr)
         return 2
     json.dump(summary, sys.stdout, ensure_ascii=False, indent=1)

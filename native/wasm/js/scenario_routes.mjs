@@ -38,6 +38,7 @@
 // #376. Values are written as Python's JSON: the core's bytes are put in as they
 // are, never parsed and written again by JS.
 
+import { hazardKinds, integrateOpenData } from "./open_data.mjs";
 import { ApiError } from "./api_answers.mjs";
 import * as store from "./project_store.mjs";
 import { BrowserUnsupported, PyFloat, pyJson, pyStrip, research, researchRequest } from "./research.mjs";
@@ -128,15 +129,35 @@ function decodePreparation(bytes) {
 const truthy = (value) =>
   value !== undefined && value !== null && value !== false && value !== 0 && value !== "" && !(Array.isArray(value) && value.length === 0) && !(typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
 
-/// The JSON text of the member `key` of canonical JSON `text` (keys sorted, no spaces), whose next
-/// member is `next` (or none): its bytes as the core wrote them, which a `JSON.parse` would change
-/// (`7.0` to `7`). A string never holds `,"next":` unescaped.
-export function rawMember(text, key, next = null) {
-  const start = text.indexOf(`"${key}":`);
-  if (start < 0) throw new Error(`no member ${key}`);
-  const end = next === null ? text.length - 1 : text.indexOf(`,"${next}":`, start);
-  if (end < 0) throw new Error(`no member ${next}`);
-  return text.slice(start + key.length + 3, end);
+/// Return the original bytes of a top-level JSON member, preserving numeric spelling.
+export function rawMember(text, key) {
+  const marker = `${JSON.stringify(key)}:`;
+  let depth = 0;
+  let inString = false;
+  let start = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (depth === 1 && start >= 0 && (char === "," || char === "}")) {
+      return text.slice(start, index);
+    }
+    if (char === '"') {
+      if (depth === 1 && (text[index - 1] === "{" || text[index - 1] === ",")
+        && text.startsWith(marker, index)) {
+        start = index + marker.length;
+      }
+      inString = true;
+    } else if (char === "{" || char === "[") {
+      depth += 1;
+    } else if (char === "}" || char === "]") {
+      depth -= 1;
+    }
+  }
+  throw new Error(`no top-level member ${key}`);
 }
 
 /// A uuid4's hex (Python's `uuid.uuid4().hex`).
@@ -155,8 +176,8 @@ export class ScenarioRoutes {
   /// `fetchJson`: the address search (research.mjs's default when undefined); `now()` and
   /// `newId()`: the clock and uuid4's hex (fixed in tests).
   /// `relay(path, init)`: a request to the site's LLM relay (same origin; tests answer it).
-  constructor({ wasm, tree, shelterIndex, shelterRows, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
-    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, fetchJson, now, newId, relay });
+  constructor({ wasm, tree, shelterIndex, shelterRows, regionData, nationalRegion, staticLookup, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
+    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, regionData, nationalRegion, staticLookup, fetchJson, now, newId, relay });
   }
 
   // ---- The text read with the LLM (#421) ----
@@ -329,7 +350,7 @@ export class ScenarioRoutes {
       }
       const parsed = JSON.parse(parsedText);
       posted = truthy(document.request);
-      request = posted ? formRequest().request : parsed.request === null ? null : new RawJson(rawMember(parsedText, "request", "source"));
+      request = posted ? formRequest().request : parsed.request === null ? null : new RawJson(rawMember(parsedText, "request"));
       inputSha256 = parsed.input_sha256;
       extractionSource = parsed.source;
       parseWarnings = parsed.warnings;
@@ -345,26 +366,38 @@ export class ScenarioRoutes {
     }
     if (request === null) return answerJson({ can_start: false, missing_fields: missingFields, warnings: [...relayNotes, ...parseWarnings], draft_id: draftId });
     for (const name of PREVIEW_OPTIONAL) {
-      if (name !== "request" && name !== "draft_id" && document[name] !== undefined && document[name] !== null && !(name === "estat_category_codes" && !truthy(document[name]))) {
+      if (!["request", "draft_id", "selected_shelter_id"].includes(name) && document[name] !== undefined && document[name] !== null && !(name === "estat_category_codes" && !truthy(document[name]))) {
         throw unsupported(name);
       }
     }
     const index = this.shelterIndex ? await this.shelterIndex() : null;
     if (!index) throw unsupported("GSIの避難所一覧の索引がないサイト");
+    const selected = document.selected_shelter_id ?? null;
+    if (selected !== null && (typeof selected !== "string" || !/^(GSI|MUNI)-[A-Za-z0-9._:-]{1,64}$/.test(selected))) {
+      throw refused("invalid selected shelter identifier");
+    }
+    const regionalRequest = researchRequest(JSON.parse(request.text));
+    const fold = (value) => this.wasm.casefold(value);
+    const supplement = this.regionData
+      ? this.regionData(regionalRequest, index, fold).then((data) => ({ data }), () => ({ error: true }))
+      : Promise.resolve({});
     let researched;
     try {
-      researched = await research({
-        request: researchRequest(JSON.parse(request.text)),
-        now: this.now(),
-        index,
-        shelterRows: this.shelterRows,
-        casefold: (value) => this.wasm.casefold(value),
+      const result = await research({
+        request: regionalRequest, now: this.now(), index,
+        shelterRows: this.shelterRows, casefold: fold, staticLookup: this.staticLookup,
         ...(this.fetchJson ? { fetchJson: this.fetchJson } : {}),
       });
+      const { data, error } = await supplement;
+      const complete = this.nationalRegion && index.national_data
+        ? await this.nationalRegion(result.document, data, selected, index.national_data, hazardKinds(regionalRequest.disaster))
+        : data;
+      researched = integrateOpenData(result, complete, selected, error);
     } catch (error) {
       if (error instanceof BrowserUnsupported) throw unsupported(error.message);
       throw error;
     }
+    if (!researched) throw refused("選択した指定避難所をこの地域の出典から確認できません。");
     const requestText = request.text;
     let built;
     try {
@@ -443,10 +476,8 @@ export class ScenarioRoutes {
       scenarioId = run.scenario_id;
       scenarioVersion = run.scenario_version;
     } else {
-      // The Scenario's own bytes, from the draft: between "scenario": and the next key.
-      const start = contentText.indexOf('"scenario":') + '"scenario":'.length;
-      const end = contentText.lastIndexOf(',"usage_account_id":');
-      const saved = await store.saveScenario(this.tree, projectId, { scenarioBytes: encoder.encode(contentText.slice(start, end)), scenarioHash: preview.hash });
+      const scenarioBytes = encoder.encode(rawMember(contentText, "scenario"));
+      const saved = await store.saveScenario(this.tree, projectId, { scenarioBytes, scenarioHash: preview.hash });
       scenarioId = saved.scenario_id;
       scenarioVersion = saved.scenario_version;
     }

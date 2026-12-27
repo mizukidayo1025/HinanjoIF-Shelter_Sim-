@@ -39,7 +39,7 @@ use crate::world::{Place, World, MODEL_CONFIGS};
 
 type Map = IndexMap<Arc<str>, V>;
 
-const MAX_EFFECTS: usize = 50;
+pub(crate) const MAX_EFFECTS: usize = 50;
 const MAX_ASSUMPTIONS: usize = 100;
 const MAX_IDS: usize = 50;
 const MAX_CANDIDATES: usize = 100;
@@ -1532,6 +1532,69 @@ pub fn schedule(world: &mut World, program: &EffectProgram, placement: &mut Plac
     }
 }
 
+/// Install incoming-route restrictions from the already approved Scenario at minute zero.
+/// Effects are constructed here from a bounded zone list so scenario data cannot supply an operator.
+pub(crate) fn schedule_initial_zone_closures(world: &mut World, conditions: &V) -> Result<()> {
+    let V::Map(config) = conditions else { return refuse("initial zone closures config must be an object") };
+    let Some(V::List(conditions)) = config.get("closures") else { return refuse("initial zone closures must be a list") };
+    let rows = world.rows()?;
+    let duration = world.duration_minutes()?;
+    let mut effects = Vec::new();
+    for condition in conditions {
+        let V::Map(fields) = condition else { return refuse("initial zone closure must be an object") };
+        let (Some(V::Str(zone)), Some(V::Int(start)), Some(V::Int(end))) = (fields.get("zone_id"), fields.get("start_minute"), fields.get("end_minute")) else {
+            return refuse("initial zone closure needs a zone and integer times");
+        };
+        if *start < 0 || start >= end || *end >= duration || matches!(zone.as_ref(), "intake" | "corridor") {
+            return refuse("invalid initial zone closure target or window");
+        }
+        let mut entries: Vec<_> =
+            rows.zone_edges.iter().filter(|(_, edge)| edge.to_zone_id == *zone && edge.from_zone_id != *zone).map(|(id, _)| id.clone()).collect();
+        entries.sort();
+        if entries.is_empty() || effects.len() + entries.len() > MAX_EFFECTS {
+            return refuse("unknown zone or too many initial route closures");
+        }
+        for route in entries {
+            effects.push(Effect {
+                effect_id: format!("entry-{:03}", effects.len()).into(),
+                op: "set_route_access".into(),
+                target_selector: Selector { kind: "route".into(), target_id: Some(route), candidate_ids: Vec::new() },
+                start_minute: *start,
+                end_minute: Some(*end),
+                guard: None,
+                parameters: crate::initial::vmap([("accessible", V::Bool(false))]),
+                units: "route_access".into(),
+                source_id: crate::scenario::request::OPERATOR_CONDITION_SOURCE_ID.into(),
+                assumption_ids: Vec::new(),
+                policy_dependencies: Vec::new(),
+                causation_id: None,
+                reversible: true,
+            });
+        }
+    }
+    drop(rows);
+    if effects.is_empty() {
+        return Ok(());
+    }
+    let program = EffectProgram {
+        program_id: "scenario-zone-entry-restrictions".into(),
+        narrative: "Operator-approved zone entry restrictions".into(),
+        source_text: "Initial Scenario zone closures".into(),
+        simulation_start_minute: 0,
+        effects,
+        assumptions: Vec::new(),
+        support_mode: "native".into(),
+        compiler_provenance: Provenance {
+            compiler_kind: "offline_rule".into(),
+            compiler_version: "initial-zone-closures-v1".into(),
+            model_id: None,
+            prompt_hash: None,
+        },
+    };
+    schedule_on(world, &program)?;
+    Ok(())
+}
+
 /// The writes of a program's schedule, for the six operators.
 fn schedule_on(world: &World, program: &EffectProgram) -> Result<Receipt> {
     use crate::events::EventKind;
@@ -1591,7 +1654,6 @@ fn schedule_on(world: &World, program: &EffectProgram) -> Result<Receipt> {
     let mut effects: Vec<&Effect> = program.effects.iter().collect();
     effects.sort_by(|first, second| first.start_minute.cmp(&second.start_minute).then_with(|| first.effect_id.as_bytes().cmp(second.effect_id.as_bytes())));
     for effect in effects {
-        let parameters = parameters(effect)?;
         let target = effect.target_selector.target_id.clone().ok_or_else(|| Error::Runtime("an effect without its target".to_owned()))?;
         let head = |extra: &[(&str, V)]| -> Map {
             let mut payload = Map::new();
@@ -1605,7 +1667,21 @@ fn schedule_on(world: &World, program: &EffectProgram) -> Result<Receipt> {
         match &*effect.op {
             "facility_outage" => schedule_facility_outage(world, program, effect, &target, &mut make, &head)?,
             "water_outage" => schedule_water_outage(world, program, effect, &target, &mut make)?,
+            "set_route_access" => {
+                let payload = head(&[
+                    ("modifier_id", V::Str(modifier_id(&program.program_id, &effect.effect_id))),
+                    ("op", string(&effect.op)),
+                    ("target_id", V::Str(target)),
+                    ("parameters", effect.parameters.clone()),
+                    ("end_minute", effect.end_minute.map_or(V::Null, V::Int)),
+                ]);
+                let start = make(effect, effect.start_minute, "effect_program_geometry", payload.clone(), "start", 0, None)?;
+                if let Some(end) = effect.end_minute {
+                    make(effect, end, "effect_program_geometry_expire", payload, "expiry", FACILITY_EXPIRY_PRIORITY, Some(start))?;
+                }
+            }
             "add_staff" | "add_toilet" => {
+                let parameters = parameters(effect)?;
                 let mut payload = head(&[
                     ("modifier_id", V::Str(modifier_id(&program.program_id, &effect.effect_id))),
                     ("op", string(&effect.op)),
@@ -1615,6 +1691,7 @@ fn schedule_on(world: &World, program: &EffectProgram) -> Result<Receipt> {
                 make(effect, effect.start_minute, "effect_program_structure", payload, "start", 0, None)?;
             }
             "add_evacuees" | "depart_evacuees" => {
+                let parameters = parameters(effect)?;
                 let mut payload = head(&[("op", string(&effect.op)), ("zone_id", V::Str(target.clone()))]);
                 payload.extend(parameters_dump(effect, &parameters));
                 make(effect, effect.start_minute, "effect_program_population", payload, "start", 0, None)?;

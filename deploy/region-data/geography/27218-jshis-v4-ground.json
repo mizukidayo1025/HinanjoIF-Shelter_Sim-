@@ -1,0 +1,1 @@
+{"content_sha256":"66ef518faa78abd21e64192f9c94e02bba5c44fb20174d221b523b3cb083367e","kind":"earthquake","municipality_code":"27218","observations":{"GSI-E2721800049111":{"categories":["扇状地、AVS30 285.8 m/s、最大速度増幅率 1.33（250 mメッシュ 5235055134）"],"latitude":34.716597,"longitude":135.642082,"status":"intersects"}},"schema_version":1,"source_id":"JSHIS-V4-GROUND"}

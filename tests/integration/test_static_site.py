@@ -418,6 +418,43 @@ def test_the_site_holds_the_shelter_index_and_rows_the_browser_s_research_reads(
         builder["shelter_files"](csv_path=csv_path)
 
 
+def test_site_publishes_a_shared_snapshot_and_separate_disaster_layers(
+    builder: dict[str, Any], site: tuple[Path, bytes, dict[str, Any]], tmp_path: Path
+) -> None:
+    base, _, _ = site
+    version = "c" * 64
+    output = tmp_path / "regional-site"
+    metadata = {
+        "schema_version": 1,
+        "municipality_code": "13107",
+        "name": "東京都墨田区",
+        "version": version,
+    }
+    from support.core_research import SHELTER_CSV
+
+    csv = tmp_path / "regional-shelters.csv"
+    csv.write_text(SHELTER_CSV, encoding="utf-8")
+    shelters = builder["shelter_files"](csv_path=csv)
+    summary = builder["build"](
+        output,
+        pkg=base / "browser" / "pkg",
+        bundles=[tmp_path / "sample.shelterproj"],
+        notices=NOTICES,
+        shelters=shelters,
+        open_data={"13107": metadata | {"hazards": {"flood": [], "tsunami": []}}},
+    )
+    assert summary["regional_municipalities"] == 1
+    assert (output / "browser" / "open_data.mjs").exists()
+    folder = output / "browser" / "region-data"
+    assert json.loads((folder / "index.json").read_text(encoding="utf-8"))["regions"] == {
+        "13107": {"name": "東京都墨田区", "version": version, "hazards": ["flood", "tsunami"]},
+    }
+    prefix = f"13107-{version}"
+    assert json.loads((folder / f"{prefix}.json").read_text(encoding="utf-8")) == metadata
+    layer = json.loads((folder / f"{prefix}-tsunami.json").read_text(encoding="utf-8"))
+    assert layer["version"] == version and layer["kind"] == "tsunami" and layer["rows"] == []
+
+
 def _package(root: Path, name: str, version: str, files: dict[str, str], **fields: Any) -> dict:
     """A package of `cargo metadata` whose directory holds `files`."""
     directory = root / f"{name}-{version}"
@@ -517,14 +554,27 @@ def test_the_notices_of_the_repository_s_wasm_name_every_crate_it_links(
     assert b"Rust Standard Library" in notices["THIRD-PARTY-NOTICES-rust-library.html"]
 
 
+def test_browser_built_site_shows_estat_credit_in_scenario_sources(
+    site: tuple[Path, bytes, dict[str, Any]],
+) -> None:
+    output, _, _ = site
+    html = (output / "index.html").read_text(encoding="utf-8")
+    evidence = html.split("<summary>出典・基準値・モデルの仮定</summary>", 1)[1]
+    notice = evidence.split("</details>", 1)[0]
+    assert (
+        "このサービスは、政府統計総合窓口(e-Stat)のAPI機能を使用していますが、"
+        "サービスの内容は国によって保証されたものではありません。"
+    ) in notice
+    assert '<p class="fine" id="estat-credit">' in notice
+
+
 def test_the_published_config_answers_the_site_s_paths_as_the_local_server_does(
     site: tuple[Path, bytes, dict[str, Any]], builder: dict[str, Any]
 ) -> None:
     """deploy/workers/wrangler.jsonc (#289): a Worker whose files come from `--assets` (the site
     is built outside the repository), serving `/admin` from admin.html and a missing path
-    with the site's 404.html; its script (the LLM relay, #419) answers `/llm/*` only, so every
-    other path is the files' as before. No file is larger than Workers' 25 MiB, and the site
-    holds none of the files that would change how Workers answer."""
+    with the site's 404.html. Its script handles `/llm/*` and public `/region-point/*`. Assets are
+    served directly and each file fits the Workers' 25 MiB limit."""
     output, _, _ = site
     config = json.loads((ROOT / "deploy" / "workers" / "wrangler.jsonc").read_text("utf-8"))
     assert set(config) == {
@@ -540,7 +590,7 @@ def test_the_published_config_answers_the_site_s_paths_as_the_local_server_does(
         "binding": "ASSETS",
         "html_handling": "auto-trailing-slash",
         "not_found_handling": "404-page",
-        "run_worker_first": ["/llm/*"],
+        "run_worker_first": ["/llm/*", "/region-point/*"],
     }
     # The site's own paths never start with /llm/, so the script never answers one of them.
     assert not (output / "llm").exists()

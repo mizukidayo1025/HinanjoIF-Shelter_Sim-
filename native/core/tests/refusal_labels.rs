@@ -4,15 +4,15 @@
 //! the Python rules did after the port, fails here.
 //!
 //! Every string literal of the form `word.word` in the source is read as a label, but the names
-//! below, which are not labels: the fields of an EffectProgram's guard and the paths of the model's
-//! parameters, and file names (`EXTENSIONS`).
+//! below, which are not labels: guard fields, parameter paths, request paths, and file names
+//! (`EXTENSIONS`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The literals of the form `word.word` that are not labels.
-const NOT_LABELS: [&str; 11] = [
+const NOT_LABELS: [&str; 12] = [
     // The fields of an EffectProgram's guard (`program::GUARD_FIELDS`).
     "simulation.minute",
     "target.capacity",
@@ -26,6 +26,8 @@ const NOT_LABELS: [&str; 11] = [
     "facility_queues.retry_delay_minutes",
     "facility_queues.persistence_urgency_threshold",
     "staff.support_fairness_minutes",
+    // The public Scenario request path returned by Refusal::Unsupported.
+    "operational_conditions.scheduled",
 ];
 
 /// The extensions of the file names in the source (`journal.jsonl`, `records.json`).

@@ -6,7 +6,7 @@
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/llm/*"]
+    "run_worker_first": ["/llm/*", "/region-point/*"]
   },
   "durable_objects": {
     "bindings": [{ "name": "LEDGER", "class_name": "LlmLedger" }]

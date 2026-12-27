@@ -50,6 +50,7 @@
 // whole micro-dollars: tokens × USD per million tokens.
 
 import { DurableObject } from "cloudflare:workers";
+import { regionPoint } from "./region_points.mjs";
 import { TASKS } from "./relay_tasks.mjs";
 
 /// The whole site's spending per day (00:00–24:00 Japan time), in USD ($5 on #287; $50 for the
@@ -457,6 +458,7 @@ export function createWorker({ now = () => Date.now(), fetchProvider = (url, ini
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
+      if (url.pathname.startsWith("/region-point/")) return regionPoint(request, env.ASSETS);
       if (!url.pathname.startsWith("/llm/")) return env.ASSETS.fetch(request);
       try {
         return await handle(request, env, url);

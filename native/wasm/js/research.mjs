@@ -393,7 +393,7 @@ export function researchRequest(request) {
 /// index; `shelterRows(code)` the site's rows of a code of the index (`gsi_shelter_rows`), which
 /// fails with a RegionProviderError when they cannot be read, as Python's CSV download does;
 /// `fetchJson(url)` the address search's JSON (`gsiFetchJson`).
-export async function research({ request, now, index, shelterRows, casefold, fetchJson = (url) => gsiFetchJson(url) }) {
+export async function research({ request, now, index, shelterRows, casefold, staticLookup = false, fetchJson = (url) => gsiFetchJson(url) }) {
   checkShelterIndex(index);
   const at = pyUtc(now);
   const sources = [];
@@ -405,43 +405,47 @@ export async function research({ request, now, index, shelterRows, casefold, fet
   const shelters = [];
   let shelterRegister;
 
-  try {
-    const geocoded = await addressSearch(request.municipality_query, fetchJson);
-    if (geocoded.length > 0) {
-      sources.push(
-        dataSource({
-          id: GSI_ADDRESS_SOURCE_ID,
-          title: "GSI address search",
-          publisher: "Geospatial Information Authority of Japan",
-          url: GSI_ADDRESS_URL,
-          source_kind: "official",
-          accessed_at: at,
-          geographic_scope: "Japan; address search result points",
-          freshness: "unknown",
-          license_note: "Confirm data terms and result accuracy at the source before reuse.",
-        }),
-      );
-      const selected = request.selected_municipality_name;
-      for (const item of geocoded) {
-        const valid = [item.latitude, item.longitude].every(Number.isFinite) && Math.abs(item.latitude) <= 90 && Math.abs(item.longitude) <= 180 && item.name.length > 0 && Array.from(item.name).length <= 240;
-        if (!valid) throw new BrowserUnsupported("GSIの住所検索の答えの範囲外の値");
-        municipalities.push({
-          name: item.name,
-          latitude: new PyFloat(item.latitude),
-          longitude: new PyFloat(item.longitude),
-          source_id: GSI_ADDRESS_SOURCE_ID,
-          municipality_code: null,
-          match_kind: selected && casefold(selected) === casefold(item.name) ? "exact" : "candidate",
-        });
+  if (!staticLookup) {
+    try {
+      const geocoded = await addressSearch(request.municipality_query, fetchJson);
+      if (geocoded.length > 0) {
+        sources.push(
+          dataSource({
+            id: GSI_ADDRESS_SOURCE_ID,
+            title: "GSI address search",
+            publisher: "Geospatial Information Authority of Japan",
+            url: GSI_ADDRESS_URL,
+            source_kind: "official",
+            accessed_at: at,
+            geographic_scope: "Japan; address search result points",
+            freshness: "unknown",
+            license_note: "Confirm data terms and result accuracy at the source before reuse.",
+          }),
+        );
+        const selected = request.selected_municipality_name;
+        for (const item of geocoded) {
+          const valid = [item.latitude, item.longitude].every(Number.isFinite) && Math.abs(item.latitude) <= 90 && Math.abs(item.longitude) <= 180 && item.name.length > 0 && Array.from(item.name).length <= 240;
+          if (!valid) throw new BrowserUnsupported("GSIの住所検索の答えの範囲外の値");
+          municipalities.push({
+            name: item.name,
+            latitude: new PyFloat(item.latitude),
+            longitude: new PyFloat(item.longitude),
+            source_id: GSI_ADDRESS_SOURCE_ID,
+            municipality_code: null,
+            match_kind: selected && casefold(selected) === casefold(item.name) ? "exact" : "candidate",
+          });
+        }
+        if (!selected) unknowns.push("自治体候補は未選択です。検索結果は自治体境界を示しません。");
+      } else {
+        unknowns.push("住所検索から自治体候補を確認できませんでした。");
       }
-      if (!selected) unknowns.push("自治体候補は未選択です。検索結果は自治体境界を示しません。");
-    } else {
-      unknowns.push("住所検索から自治体候補を確認できませんでした。");
+    } catch (error) {
+      if (!(error instanceof RegionProviderError)) throw error;
+      unknowns.push("GSI住所検索を利用できませんでした。");
+      warnings.push(error.message);
     }
-  } catch (error) {
-    if (!(error instanceof RegionProviderError)) throw error;
-    unknowns.push("GSI住所検索を利用できませんでした。");
-    warnings.push(error.message);
+  } else {
+    unknowns.push("住所検索から自治体候補を確認できませんでした。");
   }
 
   unknowns.push("統計APIのアプリケーションIDがありません。ESTAT_APP_ID設定後に取得できます。");

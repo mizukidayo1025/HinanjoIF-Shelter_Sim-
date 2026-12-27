@@ -202,7 +202,7 @@
                 <label
                   >📍 自治体<input
                     id="municipality"
-                    placeholder="例：墨田区"
+                    placeholder="例：東京都墨田区"
                     maxlength="160"
                     required /></label
                 ><label
@@ -211,6 +211,9 @@
                     <option>洪水</option>
                     <option>台風</option>
                     <option>津波</option>
+                    <option>内水氾濫</option>
+                    <option>高潮</option>
+                    <option>土砂災害</option>
                   </select></label
                 ><label
                   >♟ 避難者数<input
@@ -280,6 +283,23 @@
                   食料・水は初期在庫です。1日あたりの供給量や施設数からは推定しません。一般トイレ数は生成仮定としてプレビューに表示します。
                 </p>
               </details>
+              <details id="scenario-outages" hidden>
+                <summary>訓練で設定する設備停止</summary>
+                <div class="form-grid">
+                  <label>停止の種類<select id="scenario-outage-kind">
+                    <option value="">設定なし</option>
+                    <option value="facility_outage">設備停止</option>
+                    <option value="zone_closure">区画への入場・設備利用を一時停止</option>
+                    <option value="water_outage">給水設備の断水</option>
+                    <option value="power_outage">指定設備への電源供給停止</option>
+                  </select></label>
+                  <label>対象設備・区画<select id="scenario-outage-target"></select></label>
+                  <label>開始（分）<input id="scenario-outage-start" type="number" min="0" step="1"></label>
+                  <label>復旧（分）<input id="scenario-outage-end" type="number" min="1" step="1"></label>
+                </div>
+                <button type="button" id="scenario-outage-add" disabled>停止条件を追加</button>
+                <ul id="scenario-outage-list" aria-label="登録した停止条件"></ul>
+              </details>
               <h3>文章から条件を読み取る（AI）</h3>
               <fieldset class="needs-api" data-needs-api>
                 <p class="fine">
@@ -332,6 +352,17 @@
                   aria-label="生成された年齢構成"
                 ></canvas>
               </div>
+              <div id="municipality-resolution" hidden>
+                <label for="preview-municipality-code">自治体候補</label>
+                <select id="preview-municipality-code"></select>
+                <button type="button" id="municipality-refresh">この自治体で再プレビュー</button>
+              </div>
+              <div id="regional-preview" hidden>
+                <label for="regional-shelter">指定避難所</label>
+                <select id="regional-shelter"></select>
+                <button type="button" id="regional-refresh">選択した施設で再プレビュー</button>
+                <div id="regional-evidence" aria-live="polite"></div>
+              </div>
               <div id="facility-summary" class="stats-mini"></div>
               <details>
                 <summary>入力値と補完値</summary>
@@ -340,6 +371,9 @@
               <details>
                 <summary>出典・基準値・モデルの仮定</summary>
                 <div id="preview-sources"></div>
+                <p class="fine" id="estat-credit">
+                  このサービスは、政府統計総合窓口(e-Stat)のAPI機能を使用していますが、サービスの内容は国によって保証されたものではありません。
+                </p>
               </details>
               <details>
                 <summary>構造化された設定を確認</summary>

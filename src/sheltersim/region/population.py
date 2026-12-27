@@ -1699,6 +1699,7 @@ def _household_axes(
     valid: list[tuple[HouseholdSizeMix, tuple[str, ...]]] = []
     for candidate in _candidate_dimensions(rows, dimension_id):
         counts: dict[int, float] = {}
+        open_sizes: list[int] = []
         totals: list[str] = []
         source_ids: set[str] = set()
         for row in rows:
@@ -1706,7 +1707,7 @@ def _household_axes(
             if _is_total(label):
                 totals.append(label)
                 continue
-            match = re.fullmatch(r"(\d+)\s*人(?:世帯)?", label)
+            match = re.fullmatch(r"(?:世帯人員が)?(\d+)\s*人(以上)?(?:世帯)?", label)
             unit = (row.unit or "").casefold()
             if (
                 match is None
@@ -1733,8 +1734,10 @@ def _household_axes(
                 counts = {}
                 break
             counts[size] = float(round(scaled_count))
+            if match.group(2):
+                open_sizes.append(size)
             source_ids.add(row.source_id)
-        if counts and sum(counts.values()) > 0:
+        if counts and (not open_sizes or open_sizes == [max(counts)]) and sum(counts.values()) > 0:
             valid.append(
                 (
                     HouseholdSizeMix(size_weights=counts, source_ids=tuple(sorted(source_ids))),
@@ -1749,7 +1752,8 @@ def household_mix_from_observations(
 ) -> HouseholdSizeMix | None:
     """Convert an unambiguous count of households by household-size category to weights.
 
-    Rows of the axis's total (総数) are left out, as for age bands.
+    Rows of the axis's total (総数) are left out, as for age bands. An open-ended
+    size class uses its lower bound as the synthetic household size.
     """
     axes = _household_axes(tuple(observations), dimension_id)
     return axes[0][0] if len(axes) == 1 else None
@@ -1880,7 +1884,7 @@ def _draw_age(draw: float, rng: CounterRNG, profile_id: str, bands: tuple[AgeBan
 
 
 def _parse_age_range(label: str) -> tuple[int, int] | None:
-    normalized = label.strip().replace("歳", "")
+    normalized = label.strip().removeprefix("（再掲）").replace("歳", "")
     under = re.fullmatch(r"(\d{1,3})未満", normalized)
     if under:
         upper = int(under.group(1)) - 1

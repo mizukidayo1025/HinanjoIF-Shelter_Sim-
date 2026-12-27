@@ -1,0 +1,47 @@
+name: 地域の公式資料を確認
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/region-open-data-preview]
+    paths:
+      - .github/workflows/regional-sources-check.yml
+      - scripts/probe_regional_sources.py
+      - scripts/prepare_jshis_points.py
+      - scripts/prepare_national_census.py
+      - scripts/probe_estat.py
+
+permissions:
+  contents: read
+
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/prepare_national_census.py regional-census/japan-2020.json.gz
+        env:
+          ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: nationwide-census
+          path: regional-census/
+          if-no-files-found: error
+          retention-days: 7
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/probe_regional_sources.py
+      - run: python3 scripts/prepare_jshis_points.py
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: official-regional-sources
+          path: regional-sources/
+          if-no-files-found: error
+          retention-days: 7

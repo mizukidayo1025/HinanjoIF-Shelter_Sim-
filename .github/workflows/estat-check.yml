@@ -1,0 +1,46 @@
+name: e-Stat 疎通確認
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/region-open-data-preview]
+    paths:
+      - .github/workflows/estat-check.yml
+      - scripts/probe_estat.py
+      - scripts/update_estat_population.py
+      - deploy/region-data/census-2020.json
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+          key: estat-population-kernel
+      - name: 検証用のPython packageとkernelを導入
+        run: |
+          python -m pip install -e . "maturin>=1.7,<2"
+          maturin build --locked --profile ci -m native/Cargo.toml --out "$RUNNER_TEMP/kernel"
+          python -m pip install --no-index --find-links "$RUNNER_TEMP/kernel" sheltersim-native
+      - name: e-Stat APIの応答を計測し、人口統計を検証
+        env:
+          ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}
+        run: |
+          python scripts/probe_estat.py
+          python scripts/update_estat_population.py deploy/region-data/census-2020.json \
+            --output-dir "$RUNNER_TEMP/estat-population"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: estat-population
+          path: ${{ runner.temp }}/estat-population/*.json
+          if-no-files-found: error
+          retention-days: 14

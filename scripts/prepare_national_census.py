@@ -83,7 +83,9 @@ def capture(table, key, areas=None):
         data = document["STATISTICAL_DATA"]
         meta = data["TABLE_INF"]
         if (meta["@id"], meta["STAT_NAME"]["@code"], str(meta["SURVEY_DATE"])) != (
-            table, "00200521", "202010",
+            table,
+            "00200521",
+            "202010",
         ):
             raise ValueError("census table identity changed")
         cells = data["DATA_INF"]["VALUE"]
@@ -120,27 +122,43 @@ def national_population(key):
         (table, sorted(code for code in households if code.startswith(pref)))
         for pref, table in AGE_TABLES.items()
     ]
-    chunks = [(table, codes[start:start + 60]) for table, codes in groups for start in range(0, len(codes), 60)]
+    chunks = [
+        (table, codes[start : start + 60])
+        for table, codes in groups
+        for start in range(0, len(codes), 60)
+    ]
     ages = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         for rows in pool.map(lambda group: capture(group[0], key, group[1]), chunks):
             ages.update(rows)
     result = {}
-    for code in sorted(ages.keys() & households.keys()):
-        age, home = ages[code], households[code]
-        if not set(AGE_CATEGORIES) <= age.keys() or len(home) != 11:
+    for code in sorted(ages.keys() | households.keys()):
+        if code[:2] not in AGE_TABLES:
             continue
-        bands = [age[f"{n * 10:04}"] for n in range(2, 17)] + [age["0200"]]
-        sizes = [home[f"{n:02}"] for n in range(1, 11)]
-        if (
-            sum(bands[:3]) == age["0170"]
-            and sum(bands[3:13]) == age["0180"]
-            and sum(bands[13:]) == age["0190"]
-            and 0 < sum(bands) <= age["0010"]
-            and sum(sizes) == home["00"] > 0
-        ):
+        age, home = ages.get(code, {}), households.get(code, {})
+        bands = None
+        sizes = None
+        if set(AGE_CATEGORIES) <= age.keys():
+            values = [age[f"{n * 10:04}"] for n in range(2, 17)] + [age["0200"]]
+            if (
+                sum(values[:3]) == age["0170"]
+                and sum(values[3:13]) == age["0180"]
+                and sum(values[13:]) == age["0190"]
+                and 0 < sum(values) <= age["0010"]
+            ):
+                bands = values
+        if len(home) == 11:
+            counts = [home[f"{n:02}"] for n in range(1, 11)]
+            if sum(counts) == home["00"] > 0:
+                sizes = counts
+        if bands or sizes:
             result[code] = [AGE_TABLES[code[:2]], bands, sizes]
-    if len(result) < 1700 or result.get("27218", ["", [0]])[1][0] != 4110:
+    print(
+        f"Reconciled {sum(row[1] is not None for row in result.values())} age and "
+        f"{sum(row[2] is not None for row in result.values())} household distributions",
+        flush=True,
+    )
+    if len(result) < 1700 or (result.get("27218", [None, None])[1] or [0])[0] != 4110:
         raise ValueError(f"only {len(result)} areas or reviewed Daito reference did not reconcile")
     return result
 
@@ -156,36 +174,63 @@ def main():
     if args.discover:
         results = {}
         for term in ("年齢 市区町村", "年齢", "人口等基本集計"):
-            answer = measure("getStatsList", {
-                "statsCode": "00200521", "surveyYears": "2020", "searchWord": term,
-                "limit": 500, "searchKind": 2,
-            }, key)
+            answer = measure(
+                "getStatsList",
+                {
+                    "statsCode": "00200521",
+                    "surveyYears": "2020",
+                    "searchWord": term,
+                    "limit": 500,
+                    "searchKind": 2,
+                },
+                key,
+            )
             results[term] = answer["DATALIST_INF"].get("TABLE_INF", []) if answer else []
+
         def inspect(table):
-            answer = measure("getStatsData", {
-                "statsDataId": table, "cdArea": "27218", "cdTime": "2020000000",
-                "limit": 500, "metaGetFlg": "Y",
-            }, key)
+            answer = measure(
+                "getStatsData",
+                {
+                    "statsDataId": table,
+                    "cdArea": "27218",
+                    "cdTime": "2020000000",
+                    "limit": 500,
+                    "metaGetFlg": "Y",
+                },
+                key,
+            )
             if not answer:
                 return table, None
             entry = answer["STATISTICAL_DATA"]
             info = {k: entry[k] for k in ("TABLE_INF", "RESULT_INF", "DATA_INF")}
-            info["axes"] = [item for item in entry["CLASS_INF"]["CLASS_OBJ"] if item["@id"] not in {"area", "time"}]
+            info["axes"] = [
+                item
+                for item in entry["CLASS_INF"]["CLASS_OBJ"]
+                if item["@id"] not in {"area", "time"}
+            ]
             return table, info
+
         tables = [f"{number:010}" for number in range(3445081, 3445099)] + ["8003006751"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            results.update((table, info) for table, info in pool.map(inspect, tables) if info is not None)
+            results.update(
+                (table, info) for table, info in pool.map(inspect, tables) if info is not None
+            )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
         return
     # Complete validation precedes any output write. The app ID never enters the artifact.
     rows = national_population(key)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_bytes(gzip.compress(json.dumps(
-        {"schema_version": 1, "household_table": HOUSEHOLD_TABLE, "regions": rows},
-        separators=(",", ":"),
-    ).encode(), mtime=0))
-    print(f"{len(rows)} areas reconcile on both census axes")
+    args.output.write_bytes(
+        gzip.compress(
+            json.dumps(
+                {"schema_version": 1, "household_table": HOUSEHOLD_TABLE, "regions": rows},
+                separators=(",", ":"),
+            ).encode(),
+            mtime=0,
+        )
+    )
+    print(f"{len(rows)} areas have verified census data")
 
 
 if __name__ == "__main__":

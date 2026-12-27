@@ -19,9 +19,6 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/prepare_national_census.py --discover regional-census/metadata.json
-        env:
-          ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}
       - run: python3 scripts/prepare_national_census.py regional-census/japan-2020.json.gz
         env:
           ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}

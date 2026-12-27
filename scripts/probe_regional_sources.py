@@ -31,6 +31,11 @@ def main():
     target = Path("regional-sources")
     target.mkdir(exist_ok=True)
     sources = {
+        "hazard-portal.html": "https://disaportal.gsi.go.jp/maps/",
+        "hazard-open-data.html": "https://disaportal.gsi.go.jp/hazardmapportal/hazardmap/copyright/opendata.html",
+        "daito-jshis-quake.geojson": "https://www.j-shis.bosai.go.jp/map/api/pshm/Y2024/AVR/TTL_MTTL/meshinfo.geojson?attr=T30_I55_PS&position=135.642082,34.716597&epsg=4326",
+        "daito-jshis-ground.geojson": "https://www.j-shis.bosai.go.jp/map/api/sstrct/V4/meshinfo.geojson?position=135.642082,34.716597&epsg=4326",
+
         "sumida-stores.csv": "https://www.city.sumida.lg.jp/kuseijoho/sumida_info/opendata/opendata_ichiran/bosai_data/bichikusoko_data.files/bichikusoko_20220301.csv",
         "sumida-list.html": "https://www.city.sumida.lg.jp/anzen_anshin/bousai/hinanjo/hinanjyoichiran.html",
         "sumida-inventory.html": "https://www.city.sumida.lg.jp/anzen_anshin/bousai/ku-taisaku/bitiku.html",

@@ -2,6 +2,7 @@
 
 import concurrent.futures
 from pathlib import Path
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -54,6 +55,12 @@ def main():
         "jshis-karte.html": "https://www.j-shis.bosai.go.jp/karte-utilization",
         "jshis-home.html": "https://www.j-shis.bosai.go.jp/",
     }
+    for domain, name in (("data.bodik.jp", "bodik"), ("www.geospatial.jp/ckan", "gspace")):
+        for query, key in (("指定避難所", "shelters"), ("収容人数", "capacity"), ("備蓄品", "supplies")):
+            sources[f"{name}-{key}.json"] = (
+                f"https://{domain}/api/3/action/package_search?"
+                + urlencode({"q": query, "rows": 60})
+            )
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(lambda entry: download(target, *entry), sources.items()))
 

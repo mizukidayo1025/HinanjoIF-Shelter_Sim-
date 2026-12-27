@@ -7,6 +7,7 @@ import io
 import json
 from decimal import Decimal
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -17,7 +18,7 @@ GROUND = "sstrct/V4/meshinfo.geojson"
 INDICATOR = "T30_I55_PS"
 LAYERS = (
     (PROBABILITY, "JSHIS-Y2024-AVR-I55", {"attr": INDICATOR}),
-    (GROUND, "JSHIS-V4-GROUND", {"attr": "JNAME,JCODE,AVS,ARV"}),
+    (GROUND, "JSHIS-V4-GROUND", {}),
 )
 
 
@@ -41,9 +42,12 @@ def capture(layer, points):
                 JSHIS
                 + endpoint
                 + "?"
-                + urlencode(options | {"position": f"{lon},{lat}", "epsg": 4326})
+                + urlencode(options | {"position": f"{lon},{lat}", "epsg": 4612}, safe=",")
             )
-            raw[grid] = json.loads(read(url, 512_000))
+            try:
+                raw[grid] = json.loads(read(url, 512_000))
+            except HTTPError as error:
+                raise ValueError(f"{source} {key}: HTTP {error.code} {error.read(384).decode(errors='replace')}") from None
         data = raw[grid]
         expected = "Y2024" if endpoint == PROBABILITY else "V4"
         if (
@@ -111,13 +115,20 @@ def main():
     target.mkdir(exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(capture, layer, points) for layer in LAYERS]
-        for future in futures:
-            result = future.result()
+        failures = []
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                result = future.result()
+            except (OSError, ValueError, KeyError) as error:
+                failures.append(str(error))
+                continue
             filename = target / (result["source_id"] + ".json")
             filename.write_text(
                 json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
             )
             print(filename, len(result["observations"]))
+    if failures:
+        raise ValueError("; ".join(failures))
 
 
 if __name__ == "__main__":

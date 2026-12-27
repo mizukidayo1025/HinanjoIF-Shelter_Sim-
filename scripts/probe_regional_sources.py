@@ -42,8 +42,6 @@ def main():
         "sumida-manual.html": "https://www.city.sumida.lg.jp/anzen_anshin/bousai/keikaku-manual/hinanjyo-manual.html",
         "jshis-pshm.html": "https://www.j-shis.bosai.go.jp/api-pshm-meshinfo",
         "jshis-sstruct.html": "https://www.j-shis.bosai.go.jp/api-sstruct-meshinfo",
-        "jshis-prob-map.geojson": "https://www.j-shis.bosai.go.jp/map/api/pshm/Y2020/AVR/TTL_MTTL/PROB/meshinfo.geojson?position=139.811318,35.718654&epsg=4612&attr=T30_I55_PS",
-        "jshis-surface-map.geojson": "https://www.j-shis.bosai.go.jp/map/api/sstrct/V4/meshinfo.geojson?position=139.811318,35.718654&epsg=4612",
         "higashimurayama-stock.csv": "https://www.geospatial.jp/ckan/dataset/c26f609d-a04a-4500-b59c-12a943173564/resource/90afb35b-9fcf-424e-a85c-0217c6ac73c9/download/bosaibichiku.csv",
         "higashimurayama-meta.json": "https://www.geospatial.jp/ckan/api/3/action/package_show?id=13213-113",
         "mitaka-shelters.csv": "https://www.city.mitaka.lg.jp/c_service/074/attached/attach_74205_1.csv",
@@ -55,8 +53,6 @@ def main():
         "jshis-faq.html": "https://www.j-shis.bosai.go.jp/faq-api-response",
         "jshis-karte.html": "https://www.j-shis.bosai.go.jp/karte-utilization",
         "jshis-home.html": "https://www.j-shis.bosai.go.jp/",
-        "jshis-prob.geojson": "https://www.j-shis.bosai.go.jp/api/pshm/Y2020/AVR/TTL_MTTL/PROB/meshinfo.geojson?position=139.811318,35.718654&epsg=4612&attr=T30_I55_PS",
-        "jshis-surface.geojson": "https://www.j-shis.bosai.go.jp/api/sstrct/V4/meshinfo.geojson?position=139.811318,35.718654&epsg=4612",
     }
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(lambda entry: download(target, *entry), sources.items()))

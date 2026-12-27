@@ -94,10 +94,31 @@ def national_population(key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--discover", action="store_true")
     args = parser.parse_args()
     key = os.environ.get("ESTAT_APP_ID")
     if not key:
         parser.error("ESTAT_APP_ID is required")
+    if args.discover:
+        results = {}
+        for term in ("年齢 市区町村", "年齢", "人口等基本集計"):
+            answer = measure("getStatsList", {
+                "statsCode": "00200521", "surveyYears": "2020", "searchWord": term,
+                "limit": 500, "searchKind": 2,
+            }, key)
+            results[term] = answer["DATALIST_INF"].get("TABLE_INF", []) if answer else []
+        for table in ("0003445078", "0003445097"):
+            answer = measure("getStatsData", {
+                "statsDataId": table, "cdArea": "27218", "cdTime": "2020000000",
+                "limit": 300, "metaGetFlg": "Y",
+            }, key)
+            if answer:
+                entry = answer["STATISTICAL_DATA"]
+                results[table] = {k: entry[k] for k in ("TABLE_INF", "RESULT_INF", "DATA_INF")}
+                results[table]["axes"] = [item for item in entry["CLASS_INF"]["CLASS_OBJ"] if item["@id"] not in {"area", "time"}]
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+        return
     # Complete validation precedes any output write. The app ID never enters the artifact.
     rows = national_population(key)
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -55,6 +55,8 @@ def main():
         "daito-flood.png": "https://disaportaldata.gsi.go.jp/raster/01_flood_l2_shinsuishin_data/17/114921/52043.png",
         "daito-inland.png": "https://disaportaldata.gsi.go.jp/raster/02_naisui_data/17/114921/52043.png",
     })
+    sources.update({name: "https://disaportal.gsi.go.jp/hazardmapportal/hazardmap/copyright/img/" + name
+                    for name in ('dosha_kiken.png', 'keikai_dosekiryu.png', 'keikai_jisuberi.png', 'keikai_kyukeisya.png', 'naisui_legend.png', 'shinsui_legend3.png')})
     # Fetch the two files from BODIK serially to avoid parallel requests to that host.
     municipal = {name: url for name, url in sources.items() if url.startswith("https://data.bodik.jp/")}
     other = {name: url for name, url in sources.items() if name not in municipal}

@@ -559,9 +559,8 @@ def test_the_published_config_answers_the_site_s_paths_as_the_local_server_does(
 ) -> None:
     """deploy/workers/wrangler.jsonc (#289): a Worker whose files come from `--assets` (the site
     is built outside the repository), serving `/admin` from admin.html and a missing path
-    with the site's 404.html; its script (the LLM relay, #419) answers `/llm/*` only, so every
-    other path is the files' as before. No file is larger than Workers' 25 MiB, and the site
-    holds none of the files that would change how Workers answer."""
+    with the site's 404.html. Its script handles `/llm/*` and public `/region-point/*`. Assets are
+    served directly and each file fits the Workers' 25 MiB limit."""
     output, _, _ = site
     config = json.loads((ROOT / "deploy" / "workers" / "wrangler.jsonc").read_text("utf-8"))
     assert set(config) == {
@@ -577,7 +576,7 @@ def test_the_published_config_answers_the_site_s_paths_as_the_local_server_does(
         "binding": "ASSETS",
         "html_handling": "auto-trailing-slash",
         "not_found_handling": "404-page",
-        "run_worker_first": ["/llm/*"],
+        "run_worker_first": ["/llm/*", "/region-point/*"],
     }
     # The site's own paths never start with /llm/, so the script never answers one of them.
     assert not (output / "llm").exists()

@@ -31,6 +31,7 @@
 //               { type: "stats", id, stats } for { type: "stats", id } (checks).
 
 import { regionalLoader } from "./open_data.mjs";
+import { nationalRegionLoader } from "./national_region.mjs";
 import { BrowserApi, checkExamples, exampleHeld, installSample, markerExamples, openStore, SAMPLE_MARKER } from "./browser_api.mjs";
 import { recoverInterrupted } from "./compute.mjs";
 import { opfsTree } from "./project_store.mjs";
@@ -191,6 +192,33 @@ async function start(examplesUrl) {
     if (!response.ok) throw Error("regional data request failed");
     return response.json();
   });
+  async function readOptionalJson(url) {
+    const response = await fetch(url);
+    if (response.status === 404) return null;
+    if (!response.ok) throw Error("could not read regional data");
+    return response.json();
+  }
+  const nationalRegion = nationalRegionLoader({
+    read: (name) => readOptionalJson(new URL(`./${name}`, import.meta.url)),
+    point: (path) => readOptionalJson(new URL(path, import.meta.url)),
+    tile: async (path, { px, py }) => {
+      const response = await fetch(new URL(path, import.meta.url));
+      if (response.status === 404) return null;
+      if (!response.ok || response.headers.get("Content-Type") !== "image/png") throw Error("invalid hazard tile response");
+      const point = response.headers.get("X-Shelter-Point");
+      if (!point) throw Error("hazard tile is missing its facility coordinates");
+      const [latitude, longitude] = point.split(",").map(Number);
+      const bitmap = await createImageBitmap(await response.blob());
+      try {
+        if (bitmap.width !== 256 || bitmap.height !== 256) throw Error("invalid hazard tile dimensions");
+        const context = new OffscreenCanvas(1, 1).getContext("2d");
+        context.drawImage(bitmap, px, py, 1, 1, 0, 0, 1, 1);
+        return { latitude, longitude, retrieved_on: response.headers.get("X-Source-Day"), pixel: [...context.getImageData(0, 0, 1, 1).data] };
+      } finally {
+        bitmap.close();
+      }
+    },
+  });
   const api = new BrowserApi({
     wasm,
     tree,
@@ -198,7 +226,7 @@ async function start(examplesUrl) {
     locked,
     branchLock,
     scenario: {
-      shelterIndex, shelterRows,
+      shelterIndex, shelterRows, nationalRegion,
       staticLookup: true,
       regionData: (request, index, fold) => index.regional_data === true
         ? loadRegionData(request, index, fold)

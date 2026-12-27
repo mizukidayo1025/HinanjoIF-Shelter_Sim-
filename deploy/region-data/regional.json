@@ -299,6 +299,62 @@
           }
         }
       ]
+    },
+    "27218": {
+      "name": "大阪府大東市",
+      "hazards": [
+        {
+          "kind": "earthquake",
+          "source": {
+            "id": "JSHIS-V4-GROUND",
+            "title": "J-SHIS 表層地盤データ",
+            "publisher": "防災科学技術研究所",
+            "url": "https://www.j-shis.bosai.go.jp/api-sstruct-meshinfo",
+            "edition": "V4",
+            "geographic_scope": "大阪府大東市 来ぶらり四条",
+            "indicator": "微地形区分・AVS30・最大速度増幅率（250 mメッシュ）",
+            "scenario": "表層地盤の分類とモデルによる指標",
+            "retrieved_on": "2026-12-27",
+            "license_note": "防災科学技術研究所 J-SHIS の公開データを避難所IF！が地点照合・加工。"
+          },
+          "format": "facility_observations",
+          "file": "geography/27218-jshis-v4-ground.json"
+        },
+        {
+          "kind": "earthquake",
+          "source": {
+            "id": "JSHIS-Y2024-AVR-I55",
+            "title": "J-SHIS 確率論的地震動予測地図",
+            "publisher": "防災科学技術研究所",
+            "url": "https://www.j-shis.bosai.go.jp/api-pshm-meshinfo",
+            "edition": "2024年版（NIED作成版）",
+            "geographic_scope": "大阪府大東市 来ぶらり四条",
+            "indicator": "30年以内に震度6弱以上となる確率（250 mメッシュ）",
+            "scenario": "全地震・平均ケース",
+            "retrieved_on": "2026-12-27",
+            "license_note": "防災科学技術研究所 J-SHIS の公開データを避難所IF！が地点照合・加工。"
+          },
+          "format": "facility_observations",
+          "file": "geography/27218-jshis-y2024-avr-i55.json"
+        },
+        {
+          "source": {
+            "id": "GSI-HAZARD-RASTER-FLOOD",
+            "title": "河川洪水浸水想定区域",
+            "publisher": "国土地理院",
+            "url": "https://disaportal.gsi.go.jp/hazardmapportal/hazardmap/copyright/opendata.html",
+            "edition": "2026-12-27取得・ズーム17",
+            "geographic_scope": "来ぶらり四条・タイル 17/114921/52043",
+            "indicator": "公表タイルの施設地点の画素",
+            "scenario": "想定最大規模",
+            "license_note": "重ねるハザードマップの公表タイルを地点照合。",
+            "retrieved_on": "2026-12-27"
+          },
+          "kind": "flood",
+          "format": "facility_observations",
+          "file": "geography/27218-hazard-raster-flood.json"
+        }
+      ]
     }
   }
 }

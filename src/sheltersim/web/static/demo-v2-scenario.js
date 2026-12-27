@@ -288,6 +288,33 @@
       $("blockers").replaceChildren(el("p", error.message, "warning-item"));
     }
   });
+  function renderPopulationMesh(rows, mesh) {
+    if (!mesh?.cells?.some((cell) => cell.baseline != null || cell.projected != null)) return;
+    const detail = el("details");
+    const period = el("select");
+    period.setAttribute("aria-label", "人口メッシュの時点");
+    period.replaceChildren(new Option("2020年基準", "baseline"), new Option("2050年推計", "projected"));
+    const grid = el("div", undefined, "regional-mesh-grid");
+    grid.setAttribute("aria-label", "北が上の500 m人口メッシュ");
+    const max = Math.max(1, ...mesh.cells.flatMap((cell) => [cell.baseline ?? 0, cell.projected ?? 0]));
+    const draw = () => grid.replaceChildren(...mesh.cells.map((cell) => {
+      const value = cell[period.value];
+      const label = value == null ? "未確認" : num(value);
+      const node = el("span", label);
+      node.title = `${cell.code} ・ ${label}${value == null ? "" : "人"}`;
+      if (cell.code === mesh.center) {
+        node.classList.add("regional-mesh-selected");
+        node.title = `選択施設 ・ ${node.title}`;
+      }
+      if (value != null) node.style.setProperty("--mesh-strength", `${10 + 65 * Math.sqrt(value / max)}%`);
+      return node;
+    }));
+    period.addEventListener("change", draw);
+    draw();
+    detail.append(el("summary", "施設周辺の人口メッシュ"), period, grid,
+      el("p", "500 mメッシュ、北が上、太枠が施設地点。2020年は国勢調査を基に配分した人口、2050年は将来推計。単位は人。両時点で同じ色基準を使用。"));
+    rows.append(detail);
+  }
   function renderRegionalPreview(preview) {
     const research = preview.research;
     renderMunicipalityCandidates(research);
@@ -314,6 +341,8 @@
     rows.replaceChildren();
     if (data?.age_bands || data?.household_mix) {
       const used = [data.age_bands && "年齢階級", data.household_mix && "世帯人数"].filter(Boolean);
+      if (!data.age_bands) rows.append(el("p", "年齢構成にはモデルの既定値を使いました。"));
+      if (!data.household_mix) rows.append(el("p", "世帯人数の構成にはモデルの既定値を使いました。"));
       const statistics = research.sources.filter((source) => source.survey_month && source.axis);
       const months = [...new Set(statistics.map((source) => source.survey_month))].sort();
       const period = months.length ? `（${months.join("、")}）` : "";
@@ -397,7 +426,23 @@
       rows.append(el("p", `初期飲料水 ${num(stock.water_ml / 1000)} L（${stockBasis("water_ml")}）、初期食料 ${num(stock.food_meal_units)}食（${stockBasis("food_meal_units")}）`));
     }
     const elevation = data?.elevation?.[current.id];
-    rows.append(el("p", elevation ? `施設地点の地盤標高 ${num(elevation.metres)} m（${elevation.resolution ?? "解像度未確認"}）` : "施設地点の標高データは確認できませんでした。"));
+    const elevationStatus = data?.supplements?.elevation;
+    rows.append(el("p", elevation ? `施設地点の地盤標高 ${num(elevation.metres)} m（${elevation.resolution ?? "解像度未確認"}）` :
+      elevationStatus === "failed" ? "施設地点の標高を読み込めませんでした。" :
+      elevationStatus === "no_data" ? "標高APIは施設地点を欠測として返しました。" : "施設地点の標高データは確認できませんでした。"));
+    if (data?.ground && !data.expected_hazards?.includes("earthquake")) {
+      rows.append(el("p", `施設地点の表層地盤（J-SHIS） ${data.ground.label}`));
+    }
+    renderPopulationMesh(rows, data?.population_mesh);
+    for (const item of data?.map_links ?? []) {
+      const link = el("a", item.title);
+      link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const row = el("p");
+      row.append(link);
+      rows.append(row);
+    }
     const labels = { flood: "洪水", inland_flood: "内水氾濫", tsunami: "津波", storm_surge: "高潮", landslide: "土砂災害", earthquake: "地震" };
     const matching = (data?.hazards ?? []).filter((item) => item.facility_id === current.id);
     for (const item of matching) {
@@ -409,13 +454,13 @@
         no_intersection: "資料の対象範囲内・収録区域に該当なし",
         outside_coverage: "資料の対象範囲外",
         coverage_unknown: "収録区域に交差なし・資料対象範囲は未確認",
-        unverified: "施設地点を未確認",
+        unverified: item.categories?.length ? item.categories.join("、") : "施設地点を未確認",
       };
       rows.append(el("p", `${labels[item.kind]}（${description}） ${results[item.status] ?? "照合状況未確認"}`));
     }
     for (const kind of data?.expected_hazards ?? []) {
       if (!matching.some((item) => item.kind === kind)) {
-        const failed = data.unavailable_hazards?.includes(kind);
+        const failed = data.unavailable_hazards?.includes(kind) || data.supplements?.[kind] === "failed" || (kind === "earthquake" && data.supplements?.probability === "failed");
         rows.append(el("p", `${labels[kind]}の施設地点データは${failed ? "読み込みに失敗しました" : "未整備または未確認です"}。`));
       }
     }

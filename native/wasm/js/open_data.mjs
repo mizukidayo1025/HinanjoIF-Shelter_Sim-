@@ -7,7 +7,7 @@ export const HAZARDS = {
   landslide: "土砂災害", earthquake: "地震",
 };
 
-function hazardKinds(disaster) {
+export function hazardKinds(disaster) {
   const value = disaster.toLowerCase();
   const terms = {
     flood: /洪水|浸水|河川氾濫|水害|flood|台風|typhoon/,
@@ -131,6 +131,7 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
       ...(regional.population.age_bands ?? []).flatMap((band) => band.source_ids),
       ...(regional.population.household_mix?.source_ids ?? []),
       ...hazards.map((entry) => entry.source_id),
+      regional.ground?.source_id, regional.population_mesh?.source_id,
       ...Object.values(elevation).map((entry) => entry.source_id),
       doc.emergency_register?.source_id,
       ...Object.entries(regional.facilities).flatMap(([id, entry]) => [
@@ -148,11 +149,20 @@ export function integrateOpenData(researched, regional, selectedId, error = fals
       };
     }
     doc.open_data = {
-      schema_version: 1, version: regional.version, municipality_code: regional.municipality_code,
-      retrieved_at: regional.retrieved_at, ...population,
+      schema_version: 1, municipality_code: regional.municipality_code,
+      ...(regional.version ? { version: regional.version, retrieved_at: regional.retrieved_at } : {}), ...population,
       selected_shelter_id: selectedId ?? null, hazards, elevation,
       expected_hazards: kinds,
       unavailable_hazards: regional.unavailableHazards ?? [],
+      ...(regional.maps ? { map_links: regional.maps } : {}),
+      ...(regional.supplements ? { supplements: regional.supplements } : {}),
+      ...(regional.ground ? { ground: regional.ground } : {}),
+      ...(regional.population_mesh ? { population_mesh: {
+        ...regional.population_mesh,
+        cells: regional.population_mesh.cells.map((cell) => ({
+          ...cell, baseline: decimalOrNull(cell.baseline), projected: decimalOrNull(cell.projected),
+        })),
+      } } : {}),
       facility_values: Object.fromEntries(Object.entries(regional.facilities)
         .filter(([id, item]) => id === selectedId && item.values_source_id)
         .map(([id, item]) => [id, { ...item.values,

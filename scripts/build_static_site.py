@@ -445,6 +445,7 @@ def build(
     part_mib: int = 16,
     shelters: dict[str, Any] | None = None,
     open_data: dict[str, Any] | None = None,
+    national_data: Path | None = None,
     notices: dict[str, bytes],
     version: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -475,7 +476,7 @@ def build(
         run_id = runs[0]
     elif run_id not in runs:
         raise ValueError(f"the bundle has no Run {run_id}")
-    if open_data and shelters is None:
+    if (open_data or national_data) and shelters is None:
         raise ValueError("regional data requires the shelter index used to prepare it")
     output.mkdir(parents=True, exist_ok=True)
     for name in SCREEN_FILES:
@@ -490,10 +491,17 @@ def build(
         shutil.copyfile(JS / name, output / "browser" / name)
     for name in PKG_FILES:
         shutil.copyfile(pkg / name, output / "browser" / "pkg" / name)
+    national = {}
+    if national_data is not None:
+        from sheltersim.region.national_data import publish_national_data
+
+        national = {"point": True, **publish_national_data(national_data, output / "browser")}
     if shelters is not None:
         (output / "browser" / SHELTER_INDEX).write_text(
             json.dumps(
-                shelters["index"] | ({"regional_data": True} if open_data else {}),
+                shelters["index"]
+                | ({"regional_data": True} if open_data else {})
+                | ({"national_data": national} if national else {}),
                 ensure_ascii=False,
                 sort_keys=True,
                 separators=(",", ":"),
@@ -682,6 +690,9 @@ def main() -> int:
             part_mib=arguments.part_mib,
             shelters=shelters,
             open_data=open_data,
+            national_data=arguments.region_data.parent / "population"
+            if arguments.region_data
+            else None,
             notices=notices,
         )
     except (OSError, ValueError, RegionProviderError) as error:

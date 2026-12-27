@@ -38,7 +38,7 @@
 // #376. Values are written as Python's JSON: the core's bytes are put in as they
 // are, never parsed and written again by JS.
 
-import { integrateOpenData } from "./open_data.mjs";
+import { hazardKinds, integrateOpenData } from "./open_data.mjs";
 import { ApiError } from "./api_answers.mjs";
 import * as store from "./project_store.mjs";
 import { BrowserUnsupported, PyFloat, pyJson, pyStrip, research, researchRequest } from "./research.mjs";
@@ -176,8 +176,8 @@ export class ScenarioRoutes {
   /// `fetchJson`: the address search (research.mjs's default when undefined); `now()` and
   /// `newId()`: the clock and uuid4's hex (fixed in tests).
   /// `relay(path, init)`: a request to the site's LLM relay (same origin; tests answer it).
-  constructor({ wasm, tree, shelterIndex, shelterRows, regionData, staticLookup, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
-    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, regionData, staticLookup, fetchJson, now, newId, relay });
+  constructor({ wasm, tree, shelterIndex, shelterRows, regionData, nationalRegion, staticLookup, fetchJson, now = () => new Date(), newId = uuidHex, relay = sameOriginFetch }) {
+    Object.assign(this, { wasm, tree, shelterIndex, shelterRows, regionData, nationalRegion, staticLookup, fetchJson, now, newId, relay });
   }
 
   // ---- The text read with the LLM (#421) ----
@@ -389,7 +389,10 @@ export class ScenarioRoutes {
         ...(this.fetchJson ? { fetchJson: this.fetchJson } : {}),
       });
       const { data, error } = await supplement;
-      researched = integrateOpenData(result, data, selected, error);
+      const complete = this.nationalRegion && index.national_data
+        ? await this.nationalRegion(result.document, data, selected, index.national_data, hazardKinds(regionalRequest.disaster))
+        : data;
+      researched = integrateOpenData(result, complete, selected, error);
     } catch (error) {
       if (error instanceof BrowserUnsupported) throw unsupported(error.message);
       throw error;

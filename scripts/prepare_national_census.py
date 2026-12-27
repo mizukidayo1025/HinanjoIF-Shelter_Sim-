@@ -1,6 +1,7 @@
 """Capture compact nationwide 2020 census age and household distributions from e-Stat."""
 
 import argparse
+import concurrent.futures
 import gzip
 import json
 import os
@@ -18,12 +19,14 @@ TABLES = {
 LIMIT = 4000
 
 
-def capture(table, key):
+def capture(table, key, areas=None):
     axis, categories, filters, unit = TABLES[table]
     params = {
         "statsDataId": table, "cdTime": "2020000000", "limit": LIMIT,
         f"cdCat{axis[3:]}": ",".join(categories), **filters,
     }
+    if areas is not None:
+        params["cdArea"] = ",".join(areas)
     rows = defaultdict(dict)
     start = 1
     while True:
@@ -65,7 +68,15 @@ def capture(table, key):
 
 
 def national_population(key):
-    ages, households = (capture(table, key) for table in TABLES)
+    # The age table's default key range includes prefectures and designated cities only.
+    # The municipal household table supplies the explicit area keys for the age requests.
+    households = capture("0003445278", key)
+    areas = sorted(code for code in households if code[:2] in {f"{n:02}" for n in range(1, 48)})
+    chunks = [areas[start:start + 60] for start in range(0, len(areas), 60)]
+    ages = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        for rows in pool.map(lambda codes: capture("0003445097", key, codes), chunks):
+            ages.update(rows)
     result = {}
     for code in sorted(ages.keys() & households.keys()):
         age, home = ages[code], households[code]
@@ -76,7 +87,7 @@ def national_population(key):
         if sum(bands) == age["00"] - age["24"] > 0 and sum(sizes) == home["00"] > 0:
             result[code] = [bands, sizes]
     if len(result) < 1700 or result.get("13107", [[0], [0]])[0][0] != 10445 or result.get("13107", [[0], [0]])[1][0] != 75960:
-        raise ValueError("nationwide coverage or reviewed Sumida references did not reconcile")
+        raise ValueError(f"only {len(result)} areas or reviewed Sumida references did not reconcile")
     return result
 
 

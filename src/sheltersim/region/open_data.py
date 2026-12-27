@@ -164,6 +164,8 @@ class MunicipalList(SnapshotInput):
             "usable_sleeping_area_m2",
             "accessible_toilet_count",
             "water_station_count",
+            "all_user_toilet",
+            "elevator",
             "water_ml",
             "food_meal_units",
         ],
@@ -212,6 +214,8 @@ class FacilityValues(RegionModel):
         default=None, gt=0, le=100_000, allow_inf_nan=False
     )
     accessible_toilet_count: int | None = Field(default=None, ge=0, le=20)
+    all_user_toilet: Literal["有り", "無し"] | None = None
+    elevator: Literal["有り", "無し"] | None = None
     water_station_count: int | None = Field(default=None, ge=1, le=100)
     water_ml: int | None = Field(default=None, ge=0, le=1_000_000_000)
     food_meal_units: int | None = Field(default=None, ge=0, le=1_000_000_000)
@@ -449,6 +453,12 @@ def municipal_facilities(
             if facility_id not in candidates:
                 raise ValueError(f"municipal CSV names an unknown GSI facility: {facility_id}")
             facility = candidates[facility_id]
+            if config.conditions_only and (
+                (mapped.get("name") and mapped["name"] != facility["name"])
+                or (mapped.get("address") and canonical_address(mapped["address"])
+                    != canonical_address(facility.get("address")))
+            ):
+                raise ValueError(f"{facility_id}: facility conditions conflict with the registered name or address")
             if place is not None:
                 old = coordinate(facility["latitude"], facility["longitude"])
                 if old is not None and math.dist(old, place) > 0.0001:

@@ -18,13 +18,15 @@ enum Kind {
     FacilityOutage,
     WaterOutage,
     PowerOutage,
+    ZoneClosure,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Outage {
     kind: Kind,
-    facility_id: String,
+    facility_id: Option<String>,
+    zone_id: Option<String>,
     start_minute: i64,
     end_minute: i64,
     units_out: Option<i64>,
@@ -36,16 +38,18 @@ impl Outage {
             Kind::FacilityOutage => "facility_outage",
             Kind::WaterOutage => "water_outage",
             Kind::PowerOutage => "power_outage",
+            Kind::ZoneClosure => "zone_closure",
         }
     }
 
     pub(crate) fn dump(&self) -> V {
-        let mut fields = vec![
-            ("kind", text(self.kind())),
-            ("facility_id", text(&self.facility_id)),
-            ("start_minute", V::Int(self.start_minute)),
-            ("end_minute", V::Int(self.end_minute)),
-        ];
+        let mut fields = vec![("kind", text(self.kind())), ("start_minute", V::Int(self.start_minute)), ("end_minute", V::Int(self.end_minute))];
+        if let Some(id) = &self.facility_id {
+            fields.push(("facility_id", text(id)));
+        }
+        if let Some(id) = &self.zone_id {
+            fields.push(("zone_id", text(id)));
+        }
         if let Some(units) = self.units_out {
             fields.push(("units_out", V::Int(units)));
         }
@@ -62,15 +66,16 @@ pub(crate) fn read_outages(value: &V) -> Result<Vec<Outage>, Refusal> {
         .iter()
         .map(|item| {
             let V::Map(fields) = item else { return Err(Refusal::Invalid("停止条件はオブジェクトで指定してください。".into())) };
-            if !matches!(fields.get("kind"), Some(V::Str(kind)) if matches!(kind.as_ref(), "facility_outage" | "water_outage" | "power_outage")) {
+            if !matches!(fields.get("kind"), Some(V::Str(kind)) if matches!(kind.as_ref(), "facility_outage" | "water_outage" | "power_outage" | "zone_closure")) {
                 return Err(Refusal::Unsupported("operational_conditions.scheduled".into()));
             }
             let raw = item.to_json().map_err(|error| Refusal::Invalid(error.to_string()))?;
             let outage: Outage = serde_json::from_slice(&raw).map_err(|_| Refusal::Invalid("停止条件の設備と時刻を確認してください。".into()))?;
             if outage.start_minute < 0
                 || outage.end_minute <= outage.start_minute
-                || outage.facility_id.is_empty()
-                || outage.facility_id.len() > 64
+                || (outage.kind == Kind::ZoneClosure) != outage.zone_id.is_some()
+                || (outage.kind != Kind::ZoneClosure) != outage.facility_id.is_some()
+                || outage.facility_id.iter().chain(&outage.zone_id).any(|id| id.is_empty() || id.len() > 64)
                 || (outage.kind == Kind::FacilityOutage) != outage.units_out.is_some()
                 || outage.units_out.is_some_and(|units| !(1..=1000).contains(&units))
             {
@@ -81,13 +86,57 @@ pub(crate) fn read_outages(value: &V) -> Result<Vec<Outage>, Refusal> {
         .collect()
 }
 
-pub(crate) fn append_outages(outages: &[Outage], compiled: &mut super::conditions::Compiled, duration: i64, facilities: &[Facility]) -> Result<(), Refusal> {
+pub(crate) fn append_outages(
+    outages: &[Outage],
+    compiled: &mut super::conditions::Compiled,
+    duration: i64,
+    facilities: &[Facility],
+    edges: &[super::facility::ZoneEdge],
+) -> Result<(), Refusal> {
+    let mut closures = Vec::new();
+    let mut equipment = Vec::new();
+    let mut route_count = 0;
+    for (input_index, outage) in outages.iter().enumerate() {
+        let Some(zone) = &outage.zone_id else {
+            equipment.push((input_index, outage.clone()));
+            continue;
+        };
+        let entries = edges.iter().filter(|edge| edge.to_zone_id == *zone && edge.from_zone_id != *zone).count();
+        if matches!(zone.as_str(), "intake" | "corridor") || entries == 0 || outage.end_minute >= duration {
+            compiled.blockers.push(format!("区画 {zone} の入場制限または解除時刻を確認してください。"));
+            continue;
+        }
+        route_count += entries;
+        closures.push(outage.dump());
+        equipment.extend(facilities.iter().filter(|item| item.zone_id == *zone).filter_map(|item| {
+            let units = item.working_units.unwrap_or(item.capacity);
+            (units > 0).then(|| (input_index, Outage {
+                kind: Kind::FacilityOutage,
+                facility_id: Some(item.id.clone()),
+                zone_id: None,
+                start_minute: outage.start_minute,
+                end_minute: outage.end_minute,
+                units_out: Some(units),
+            }))
+        }));
+    }
+    if !closures.is_empty() {
+        compiled.model_configs.push(("initial_zone_closures".into(), map(vec![("closures", V::List(closures))])));
+    }
+    if route_count > crate::program::MAX_EFFECTS {
+        compiled.blockers.push("区画への通行制限は50件以内にしてください。".into());
+    }
+    if equipment.len() * 2 + compiled.scheduled_events.len() > 128 {
+        compiled.blockers.push("区画の設備を含む停止イベントを128件以内にしてください。".into());
+        return Ok(());
+    }
     let mut accepted: Vec<&Outage> = Vec::new();
     let mut electric = BTreeSet::new();
     let resource_service = compiled.model_configs.iter().any(|(key, _)| key == "resource_service");
-    for (index, outage) in outages.iter().enumerate() {
-        let Some(facility) = facilities.iter().find(|facility| facility.id == outage.facility_id) else {
-            compiled.blockers.push(format!("停止対象の設備 {} を確認できません。", outage.facility_id));
+    for (index, (input_index, outage)) in equipment.iter().enumerate() {
+        let id = outage.facility_id.as_deref().expect("equipment target");
+        let Some(facility) = facilities.iter().find(|facility| facility.id == id) else {
+            compiled.blockers.push(format!("停止対象の設備 {id} を確認できません。"));
             continue;
         };
         if outage.end_minute >= duration {
@@ -98,7 +147,7 @@ pub(crate) fn append_outages(outages: &[Outage], compiled: &mut super::condition
             .iter()
             .any(|other| other.facility_id == outage.facility_id && other.start_minute <= outage.end_minute && outage.start_minute <= other.end_minute)
         {
-            compiled.blockers.push(format!("設備 {} の停止条件には重ならない時間を指定してください。", outage.facility_id));
+            compiled.blockers.push(format!("設備 {id} の停止条件には重ならない時間を指定してください。"));
             continue;
         }
         let target = || text(&facility.id);
@@ -121,7 +170,7 @@ pub(crate) fn append_outages(outages: &[Outage], compiled: &mut super::condition
                 (
                     "provenance",
                     map(vec![
-                        ("input_path", text(&format!("operational_conditions.scheduled[{index}]"))),
+                        ("input_path", text(&format!("operational_conditions.scheduled[{input_index}]"))),
                         ("source_type", text("operator")),
                         ("units", text("simulation_minutes")),
                     ]),
@@ -158,6 +207,7 @@ pub(crate) fn append_outages(outages: &[Outage], compiled: &mut super::condition
                     V::Null,
                 );
             }
+            Kind::ZoneClosure => unreachable!("zone closures expanded to equipment"),
         }
         accepted.push(outage);
     }

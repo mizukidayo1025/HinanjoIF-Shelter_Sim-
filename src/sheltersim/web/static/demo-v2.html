@@ -289,13 +289,16 @@
                   <label>停止の種類<select id="scenario-outage-kind">
                     <option value="">設定なし</option>
                     <option value="facility_outage">設備停止</option>
+                    <option value="zone_closure">区画への入場・設備利用を一時停止</option>
                     <option value="water_outage">給水設備の断水</option>
                     <option value="power_outage">指定設備への電源供給停止</option>
                   </select></label>
-                  <label>対象設備<select id="scenario-outage-target"></select></label>
+                  <label>対象設備・区画<select id="scenario-outage-target"></select></label>
                   <label>開始（分）<input id="scenario-outage-start" type="number" min="0" step="1"></label>
                   <label>復旧（分）<input id="scenario-outage-end" type="number" min="1" step="1"></label>
                 </div>
+                <button type="button" id="scenario-outage-add" disabled>停止条件を追加</button>
+                <ul id="scenario-outage-list" aria-label="登録した停止条件"></ul>
               </details>
               <h3>文章から条件を読み取る（AI）</h3>
               <fieldset class="needs-api" data-needs-api>

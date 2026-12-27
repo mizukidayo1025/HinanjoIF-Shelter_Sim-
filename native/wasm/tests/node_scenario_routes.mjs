@@ -327,6 +327,37 @@ if (only.size === 0 || only.has("regional")) {
   } finally {
     outageSimulation.free();
   }
+  const zone = JSON.parse(await routes.preview("regional", {
+    ...input, request: { ...input.request, operational_conditions: { scheduled: [
+      { kind: "zone_closure", zone_id: "toilet", start_minute: 12, end_minute: 22 },
+      { kind: "zone_closure", zone_id: "sleeping", start_minute: 24, end_minute: 30 },
+    ] } },
+  }));
+  assert.equal(zone.can_start, true, JSON.stringify(zone.approval_blockers));
+  await routes.approve("regional", { preview_id: zone.preview_id, approved_hash: zone.approved_hash, approved: true, run_id: "zone-closure" });
+  const zoneBytes = await store.runScenarioBytes(tree, "regional", "zone-closure");
+  const zoneRun = new wasm.Simulation(wasm.initialEntry(zoneBytes));
+  try {
+    const frame = () => JSON.parse(new TextDecoder().decode(zoneRun.frame("zone-closure", "main", zoneRun.minute())));
+    zoneRun.advance(13);
+    const closed = frame();
+    assert.ok(closed.events.some(event => event.event_type === "effect_program_geometry" && event.minute === 12 && event.status === "applied"));
+    assert.equal(closed.facilities.find(facility => facility.id === "toilet_01").working_units, 0);
+    const entry = closed.geometry_overlay.route_modifiers.route_corridor_toilet;
+    assert.equal(Object.values(entry.modifiers)[0].accessible, false);
+    assert.equal(closed.geometry_overlay.route_modifiers.route_toilet_corridor, undefined);
+    zoneRun.advance(10);
+    const reopened = frame();
+    assert.ok(reopened.events.some(event => event.event_type === "effect_program_geometry_expire" && event.minute === 22 && event.status === "applied"));
+    assert.equal(reopened.facilities.find(facility => facility.id === "toilet_01").working_units, 1);
+    assert.equal(reopened.geometry_overlay.route_modifiers.route_corridor_toilet, undefined);
+    zoneRun.advance(2);
+    assert.ok(frame().geometry_overlay.route_modifiers.route_corridor_sleeping);
+    zoneRun.advance(6);
+    assert.equal(frame().geometry_overlay.route_modifiers.route_corridor_sleeping, undefined);
+  } finally {
+    zoneRun.free();
+  }
   const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)].toFixed(1);
   console.log(`regional preview: ok (baseline median ${median(baseline)} ms, first regional ${cold.toFixed(1)} ms, repeated regional median ${median(warm)} ms, ${downloads.length} asset reads)`);
 }

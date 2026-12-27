@@ -70,6 +70,57 @@
           },
           "format": "facility_observations",
           "file": "geography/13107-MLIT-A49-TOKYO.json"
+        },
+        {
+          "kind": "earthquake",
+          "source": {
+            "publisher": "東京都総務局",
+            "id": "TOKYO-2022-SOUTH-INTENSITY",
+            "title": "東京都の被害想定・都心南部直下地震",
+            "url": "https://catalog.data.metro.tokyo.lg.jp/dataset/t000003d2000000390",
+            "edition": "令和4年度（2022年度）",
+            "geographic_scope": "東京都・墨田区の施設地点",
+            "indicator": "計測震度（50 mメッシュ）",
+            "scenario": "都心南部直下地震",
+            "license_note": "東京都のオープンデータを避難所IF！が地点照合・加工。",
+            "retrieved_on": "2026-12-27"
+          },
+          "format": "facility_observations",
+          "file": "geography/13107-tokyo-intensity.json"
+        },
+        {
+          "kind": "earthquake",
+          "source": {
+            "id": "JSHIS-Y2024-AVR-I55",
+            "title": "J-SHIS 確率論的地震動予測地図",
+            "publisher": "防災科学技術研究所",
+            "url": "https://www.j-shis.bosai.go.jp/api-pshm-meshinfo",
+            "edition": "2024年版（NIED作成版）",
+            "geographic_scope": "東京都墨田区の施設地点",
+            "indicator": "30年以内に震度6弱以上となる確率（250 mメッシュ）",
+            "scenario": "全地震・平均ケース",
+            "retrieved_on": "2026-12-27",
+            "license_note": "防災科学技術研究所 J-SHIS の公開データを避難所IF！が地点照合・加工。"
+          },
+          "format": "facility_observations",
+          "file": "geography/13107-jshis-y2024-avr-i55.json"
+        },
+        {
+          "kind": "earthquake",
+          "source": {
+            "id": "JSHIS-V4-GROUND",
+            "title": "J-SHIS 表層地盤データ",
+            "publisher": "防災科学技術研究所",
+            "url": "https://www.j-shis.bosai.go.jp/api-sstruct-meshinfo",
+            "edition": "V4",
+            "geographic_scope": "東京都墨田区の施設地点",
+            "indicator": "微地形区分・AVS30・最大速度増幅率（250 mメッシュ）",
+            "scenario": "表層地盤の分類とモデルによる指標",
+            "retrieved_on": "2026-12-27",
+            "license_note": "防災科学技術研究所 J-SHIS の公開データを避難所IF！が地点照合・加工。"
+          },
+          "format": "facility_observations",
+          "file": "geography/13107-jshis-v4-ground.json"
         }
       ],
       "elevation": {
@@ -86,7 +137,31 @@
         },
         "observations_file": "geography/dem-13107.json",
         "skip_changed_locations": true
-      }
+      },
+      "facility_conditions": [
+        {
+          "source": {
+            "id": "SUMIDA-DESIGNATED-SHELTER-FACILITIES",
+            "title": "墨田区 指定避難所・水害時避難場所一覧",
+            "publisher": "墨田区",
+            "url": "https://www.city.sumida.lg.jp/anzen_anshin/bousai/hinanjo/hinanjyoichiran.html",
+            "edition": "2025-07-29更新・表の有無欄",
+            "observed_on": "2025-07-29",
+            "retrieved_on": "2026-12-27",
+            "upstream_sha256": "135bdf9aa135c0ff15d78d7758018e3c2f7538e4438eb670a4d5721d49851587",
+            "license_note": "墨田区の公表表を参照し、施設名と住所を照合。避難所IF！が地点別に加工。"
+          },
+          "file": "geography/13107-sumida-facilities.csv",
+          "columns": {
+            "id": "id",
+            "gsi_id": "gsi_id",
+            "name": "name",
+            "address": "address",
+            "all_user_toilet": "all_user_toilet",
+            "elevator": "elevator"
+          }
+        }
+      ]
     },
     "14208": {
       "name": "神奈川県逗子市",
@@ -144,6 +219,84 @@
           },
           "format": "facility_observations",
           "file": "geography/13118-MLIT-A33-TOKYO.json"
+        }
+      ]
+    },
+    "07203": {
+      "name": "福島県郡山市",
+      "hazards": [
+        {
+          "kind": "inland_flood",
+          "source": {
+            "id": "KORIYAMA-INLAND",
+            "title": "郡山市 浸水深（内水はん濫）",
+            "publisher": "郡山市",
+            "url": "https://www.geospatial.jp/ckan/dataset/072036-044",
+            "edition": "G空間情報センター掲載版（2024-10-05メタデータ）",
+            "geographic_scope": "福島県郡山市の配布区域ポリゴン",
+            "indicator": "内水浸水深区分",
+            "license_note": "郡山市オープンデータ（CC BY 4.0）を避難所IF！が地点照合・加工。",
+            "retrieved_on": "2026-12-27"
+          },
+          "format": "facility_observations",
+          "file": "geography/07203-KORIYAMA-INLAND.json"
+        }
+      ]
+    },
+    "24204": {
+      "name": "三重県松阪市",
+      "facility_conditions": [
+        {
+          "source": {
+            "id": "MATSUSAKA-DESIGNATED-CAPACITY",
+            "publisher": "松阪市",
+            "title": "松阪市 指定避難所（想定収容人数）",
+            "url": "https://data.bodik.jp/dataset/242047_evacuation",
+            "edition": "2026-08-12カタログ版・指定避難所CSV",
+            "retrieved_on": "2026-12-27",
+            "upstream_sha256": "53c1b1b5740ad0a9cba2edc6a63251da127f82fe6e37b4fde947295e12543713",
+            "license_note": "松阪市オープンデータ（CC BY 4.0）を避難所IF！が施設ID・所在地で照合。"
+          },
+          "file": "geography/24204-matsusaka-capacity.csv",
+          "columns": {
+            "id": "id",
+            "gsi_id": "gsi_id",
+            "name": "name",
+            "address": "address",
+            "latitude": "latitude",
+            "longitude": "longitude",
+            "capacity": "capacity"
+          }
+        }
+      ]
+    },
+    "25202": {
+      "name": "滋賀県彦根市",
+      "facility_conditions": [
+        {
+          "source": {
+            "id": "HIKONE-STOCK-20260331",
+            "publisher": "彦根市",
+            "title": "彦根市 災害備蓄品一覧",
+            "url": "https://data.bodik.jp/dataset/252026_saigai_bichiku_list_2025",
+            "edition": "2026-03-31時点",
+            "observed_on": "2026-03-31",
+            "retrieved_on": "2026-12-27",
+            "upstream_sha256": "30e4647719c48d7e6a8b265e342a106d56bffb54b69fd61ddf3d214f1561d851",
+            "indicator": "飲料水500 mL入りの本数×500、主食3品目の食数合計",
+            "license_note": "彦根市オープンデータ（CC BY 4.0）を避難所IF！が施設照合・単位換算。食料はカンパン・クラッカー、アルファ米、お粥の合計。"
+          },
+          "file": "geography/25202-hikone-stock.csv",
+          "columns": {
+            "id": "id",
+            "gsi_id": "gsi_id",
+            "name": "name",
+            "address": "address",
+            "latitude": "latitude",
+            "longitude": "longitude",
+            "water_ml": "water_ml",
+            "food_meal_units": "food_meal_units"
+          }
         }
       ]
     }

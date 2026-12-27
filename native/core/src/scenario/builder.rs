@@ -1216,7 +1216,7 @@ pub fn build(request_json: &[u8], research_json: &[u8], input: &ScenarioInput) -
     };
     let kinds: Vec<FacilityKind> = design.facilities.iter().map(|item| FacilityKind { id: &item.id, kind: &item.kind }).collect();
     let mut compiled = conditions.compile(duration_minutes, &kinds).map_err(Refusal::Invalid)?;
-    super::outages::append_outages(&request.operational_conditions.outages, &mut compiled, duration_minutes, &design.facilities)?;
+    super::outages::append_outages(&request.operational_conditions.outages, &mut compiled, duration_minutes, &design.facilities, &design.zone_edges)?;
     let mut condition_sources = conditions.provenance_sources();
     if !request.operational_conditions.outages.is_empty() {
         let id = crate::scenario::request::OPERATOR_CONDITION_SOURCE_ID;

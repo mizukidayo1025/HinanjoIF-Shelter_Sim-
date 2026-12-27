@@ -12,6 +12,7 @@
   let regionalChoice = null;
   function newScenario() {
     regionalChoice = null;
+    clearOutages();
     clearTimeout(state.poll);
     stopPlayback();
     state.scope++;
@@ -38,8 +39,7 @@
     state.inputVersion++;
     if (regionalChoice && regionalChoice.name !== $("municipality").value.trim()) {
       regionalChoice = null;
-      $("scenario-outage-kind").value = "";
-      refreshOutageTargets();
+      clearOutages();
     }
     state.preview = null;
     $("scenario-check").checked = false;
@@ -55,18 +55,71 @@
   const outageForm = $("scenario-outages");
   outageForm.hidden = !window.HinanjoBrowserApi;
   let outageFacilities = [];
+  let outageZones = [];
+  const scheduledOutages = [];
   function refreshOutageTargets() {
     const kind = $("scenario-outage-kind").value;
     const target = $("scenario-outage-target");
     const selected = target.value;
-    const eligible = outageFacilities.filter((item) => kind && (kind !== "water_outage" || item.kind === "water_station"));
-    target.replaceChildren(new Option("プレビューした設備を選択", ""), ...eligible.map((item) => new Option(item.id, item.id)));
+    const eligible = kind === "zone_closure" ? outageZones : outageFacilities.filter((item) => kind && (kind !== "water_outage" || item.kind === "water_station"));
+    target.replaceChildren(new Option("プレビューした設備・区画を選択", ""), ...eligible.map((item) => new Option(item.name ?? item.id, item.id)));
     if (eligible.some((item) => item.id === selected)) target.value = selected;
+    $("scenario-outage-kind").disabled = scheduledOutages.length >= 32;
+    $("scenario-outage-add").disabled = !kind;
     for (const id of ["scenario-outage-target", "scenario-outage-start", "scenario-outage-end"]) {
       $(id).disabled = !kind;
       $(id).required = Boolean(kind);
     }
   }
+  function outageDraft() {
+    const kind = $("scenario-outage-kind").value;
+    const target = $("scenario-outage-target").value;
+    const start = $("scenario-outage-start").value;
+    const end = $("scenario-outage-end").value;
+    return {
+      request: {
+        kind,
+        [kind === "zone_closure" ? "zone_id" : "facility_id"]: target,
+        start_minute: Number(start),
+        end_minute: Number(end),
+        ...(kind === "facility_outage" ? { units_out: 1 } : {}),
+      },
+      kindLabel: $("scenario-outage-kind").selectedOptions[0]?.textContent,
+      targetLabel: $("scenario-outage-target").selectedOptions[0]?.textContent,
+    };
+  }
+  function renderOutages() {
+    $("scenario-outage-list").replaceChildren(...scheduledOutages.map((outage, index) => {
+      const row = el("li", `${outage.kindLabel} ／ ${outage.targetLabel} ／ ${outage.request.start_minute}–${outage.request.end_minute}分 `);
+      const remove = el("button", "削除");
+      remove.type = "button";
+      remove.addEventListener("click", () => {
+        scheduledOutages.splice(index, 1);
+        renderOutages();
+        refreshOutageTargets();
+        invalidateScenario();
+      });
+      row.append(remove);
+      return row;
+    }));
+  }
+  function clearOutages() {
+    scheduledOutages.length = 0;
+    outageFacilities = [];
+    outageZones = [];
+    $("scenario-outage-kind").value = "";
+    renderOutages();
+    refreshOutageTargets();
+  }
+  $("scenario-outage-add").addEventListener("click", () => {
+    const fields = ["scenario-outage-target", "scenario-outage-start", "scenario-outage-end"];
+    if (!fields.every((id) => $(id).reportValidity())) return;
+    scheduledOutages.push(outageDraft());
+    $("scenario-outage-kind").value = "";
+    renderOutages();
+    refreshOutageTargets();
+    invalidateScenario();
+  });
   $("scenario-outage-kind").addEventListener("change", refreshOutageTargets);
   refreshOutageTargets();
   function scenarioRequest() {
@@ -111,18 +164,14 @@
       };
       origins.operational_conditions = "user";
     }
-    const outageKind = $("scenario-outage-kind").value;
-    if (!outageForm.hidden && outageKind) {
-      req.operational_conditions ??= {};
-      const outage = {
-        kind: outageKind,
-        facility_id: $("scenario-outage-target").value,
-        start_minute: Number($("scenario-outage-start").value),
-        end_minute: Number($("scenario-outage-end").value),
-      };
-      if (outageKind === "facility_outage") outage.units_out = 1;
-      req.operational_conditions.scheduled = [outage];
-      origins.operational_conditions = "user";
+    if (!outageForm.hidden) {
+      const scheduled = scheduledOutages.map((outage) => outage.request);
+      if ($("scenario-outage-kind").value) scheduled.push(outageDraft().request);
+      if (scheduled.length) {
+        req.operational_conditions ??= {};
+        req.operational_conditions.scheduled = scheduled;
+        origins.operational_conditions = "user";
+      }
     }
     req.field_origins = origins;
     return req;
@@ -257,6 +306,7 @@
       return new Option(`${item.name}${designation}${address}`, item.id);
     }));
     outageFacilities = preview.scenario?.facilities ?? [];
+    outageZones = (preview.scenario?.zones ?? []).filter((zone) => !["intake", "corridor"].includes(zone.id));
     refreshOutageTargets();
     select.value = selected;
     $("regional-refresh").disabled = true;
@@ -299,6 +349,10 @@
       rows.append(el("p", `施設座標（WGS84） ${current.latitude}, ${current.longitude}`));
     }
     const facts = data?.facility_values?.[current.id] ?? {};
+    for (const [key, label] of [["all_user_toilet", "誰でもトイレ"], ["elevator", "エレベーター"]]) {
+      const value = facts[key];
+      if (value != null) rows.append(el("p", `公表 ${label} ${value}（参照）`));
+    }
     const units = { gross_area_m2: ["公表延床面積", " m²"], usable_sleeping_area_m2: ["公表就寝用面積", " m²"], capacity: ["公表収容人数", "人"], accessible_toilet_count: ["公表車いす対応トイレ", "基"], water_station_count: ["公表給水設備", "基"], water_ml: ["公表飲料水備蓄", " mL"], food_meal_units: ["公表食料備蓄", "食"] };
     const observed = new Set((preview.facility_design?.observations ?? [])
       .filter((item) => item.basis === "published").map((item) => item.subject));
@@ -350,7 +404,7 @@
       const source = research.sources.find((record) => record.id === item.source_id);
       const description = [source?.title ?? item.source_id, source?.indicator, source?.scenario].filter(Boolean).join("／");
       const results = {
-        intersects: `区域に該当 ${item.categories.join("、")}`,
+        intersects: `${item.kind === "earthquake" ? "地点の値" : "区域に該当"} ${item.categories.join("、")}`,
         boundary: `区域の境界 ${item.categories.join("、")}`,
         no_intersection: "資料の対象範囲内・収録区域に該当なし",
         outside_coverage: "資料の対象範囲外",
@@ -379,8 +433,7 @@
     const selected = $("regional-shelter").value;
     const code = state.preview?.request?.municipality_code;
     if (regionalChoice?.id !== (selected || null)) {
-      $("scenario-outage-kind").value = "";
-      refreshOutageTargets();
+      clearOutages();
     }
     invalidateScenario();
     try {

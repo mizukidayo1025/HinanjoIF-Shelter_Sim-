@@ -397,7 +397,11 @@ fn zone_neighbors(scenario: &Scenario) -> V {
 /// writes it.
 pub fn entry(scenario: &[u8]) -> Result<Vec<u8>> {
     let scenario = read_scenario(scenario)?;
-    let world = build_world(&scenario)?;
+    let mut world = build_world(&scenario)?;
+    if let Some(conditions) = scenario.configs.get("initial_zone_closures") {
+        crate::program::schedule_initial_zone_closures(&mut world, conditions)?;
+        validate::world(&world, &validate::Options::default())?;
+    }
     let run =
         vmap([("policies", policies::policies(&world)?), ("route_capacities", route_capacities(&scenario)), ("zone_neighbors", zone_neighbors(&scenario))]);
     write_entry(&scenario, &world, &run)

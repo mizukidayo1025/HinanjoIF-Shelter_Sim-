@@ -212,7 +212,7 @@ python scripts/serve_static_site.py ../hinanjo-if-site --port 8000
 
 シナリオのプレビューの地域の調べ（`native/wasm/js/research.mjs`、#300）は、国土地理院の住所検索をブラウザーから問い合わせます（VMと同じ。CORSは`*`）。全国の指定避難所のCSV（約11.7 MB、CORSなし）は取り寄せず、サイトを作るときに読んだsha256、HTTPの情報、読めない行の数、自治体コードごとの名前（`providers.gsi_shelter_index`）を`/browser/gsi-shelter-index.json`に置き、自治体コードごとに照合できる行（宿泊の避難所の共通IDで施設名のある行。調べが読む列と、自治体名が空かどうかだけ。`providers.gsi_shelter_rows`）を`/browser/gsi-shelters/<自治体コード>.json`に置きます（#332）。索引は一度だけ読み、行は照合に要るとき（自治体コードの指定、名前がひとつの自治体コードに決まるとき）にそのコードの分だけ同じoriginから読みます。読めないとき、または索引と違うCSVの行のときは、PythonがCSVを取り寄せられないときと同じく、避難所一覧を「unavailable」にします。`--fetch-shelters`はCSVをその場で取り寄せ、`--shelter-csv PATH`は手元の写しを読みます。手元の写しの取得時刻は`--shelter-retrieved-at`で決められます（Pythonと比べる確かめで、Python側の止めた時計に合わせるため。地域の調べの時刻はScenarioに入ります）。どちらもないと索引も行も置かず、プレビューは「未対応」になります。このときサイトは`api_fetch.js`の行に`data-scenarios="unavailable"`を付け、画面は新しいシナリオの入力を出さずに理由を出します（#372）。e-Stat、地域のデータ、気象はVMと同じ「設定なし」です。`node native/wasm/tests/node_research.mjs wasm-pkg`が、`native/core/tests/data/research_cases.json`（`tests/support/core_research.py`：記録した住所検索の答え、合成の避難所CSVとその索引・行、止めた時計）でPythonの調べと同じbytesになることと、名前だけで答えられる照合では行を読まないことを確かめます。
 
-シナリオの画面の道（`POST {project}/scenario-preview`、`scenario-approve`、`POST {project}/runs`）は、`native/wasm/js/scenario_routes.mjs`がAPIキーのないPythonのserverと同じに答えます（#301）。文の読み取り（`parseScenarioText`）、条件の入力の確かめ（`scenarioRequest`）、地域の調べ（`research.mjs`）、組み立て（`buildScenario`）、0分の世界（`initialEntry`）、Runの`model_versions`とevidence（`modelVersions`、`runEvidence`）を使います。プレビューはPythonと同じに下書き（`drafts/<preview>/`）と準備の記録（`preparation.json`）に残し、承認で保存したScenarioからRunとその`main`の0分を作ります（計算は`resume`）。`preview_id`・`draft_id`はuuid4です。使用量の台帳（`usage/`）は、offlineでは何も使わず画面も読まないので書きません。下書きと準備の記録は、Projectの書き出し（`.shelterproj`）に入れません。画面が送らない項目（図面、避難所の選択、e-Stat、日付、気象の地域）は「未対応」です。`node native/wasm/tests/node_scenario_routes.mjs wasm-pkg`が、コーパス（#293）の全件で、答え・Scenario・FacilityDesign・調べ・Runの記録・0分の世界がPythonと同じことを確かめます。
+シナリオの画面の道（`POST {project}/scenario-preview`、`scenario-approve`、`POST {project}/runs`）は、`native/wasm/js/scenario_routes.mjs`がAPIキーのないPythonのserverと同じに答えます（#301）。文の読み取り（`parseScenarioText`）、条件の入力の確かめ（`scenarioRequest`）、地域の調べ（`research.mjs`）、組み立て（`buildScenario`）、0分の世界（`initialEntry`）、Runの`model_versions`とevidence（`modelVersions`、`runEvidence`）を使います。プレビューはPythonと同じに下書き（`drafts/<preview>/`）と準備の記録（`preparation.json`）に残し、承認で保存したScenarioからRunとその`main`の0分を作ります（計算は`resume`）。`preview_id`・`draft_id`はuuid4です。使用量の台帳（`usage/`）は、offlineでは何も使わず画面も読まないので書きません。下書きと準備の記録は、Projectの書き出し（`.shelterproj`）に入れません。画面が送らない項目（図面、日付、気象の地域）は「未対応」です。避難所の選択とe-Statは、公開用の地域データを準備した場合に利用できます。`node native/wasm/tests/node_scenario_routes.mjs wasm-pkg`が、コーパス（#293）の全件で、答え・Scenario・FacilityDesign・調べ・Runの記録・0分の世界がPythonと同じことを確かめます。
 
 公開するときは、ディレクトリーをそのまま、ドメインの最上位で配るhostに置きます。画面は`/demo-v2.css`などを最上位からの道で読み、`/?…`へ`history.replaceState`するので、`https://example.org/repo/`のような下の道では動きません。
 
@@ -519,18 +519,20 @@ HTTP 200・`text/html`・`Request Rejected`、1.49秒・1.16秒、Support ID
 | 避難所 | 国土地理院の公式CSV `mergeFromCity_1.csv`（2026-12-18取得）。墨田区39件、逗子市25件。 |
 | 緊急避難場所 | 国土地理院の公式CSV `mergeFromCity_2.csv`（2026-12-18取得）。逗子市80件。施設名・住所・座標と同一住所フラグで照合できた重複を「兼ねる」と表示します。照合できなかった緊急避難場所は一覧で参照でき、宿泊施設の選択欄には追加しません。 |
 | 河川洪水 | [A31 第4.0版 2022年度・一次メッシュ5339](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A31-v4_0.html)。言問小学校は想定最大規模の合成レイヤーで0.5 m以上3.0 m未満。河川別の出典を持たない合成レイヤーなので、学校地点の結果に特定の河川名を付けていません。 |
+| 内水氾濫 | [郡山市 浸水深（内水はん濫）](https://www.geospatial.jp/ckan/dataset/072036-044)、2024-10-05メタデータ版。赤木地域公民館は0.5 m以上1.0 m未満。 |
 | 高潮 | [A49 第1.0版 2020年度・東京都](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A49-v1_0.html)。言問小学校で3 m以上5 m未満。 |
 | 土砂災害 | [A33 2018年度・東京都](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A33.html)。言問小学校は収録区域に交差せず、対象範囲は未確認。荒川区の第一日暮里小学校は警戒区域・急傾斜地の崩壊。区域区分と現象種別を別の分類項目から読みます。 |
 | 津波 | [A40 第2.0版 2020年度・神奈川県](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-A40-v2_0.html)。逗子市の久木小学校で0.3 m以上1 m未満。 |
+| 想定地震 | [東京都 2022年度 都心南部直下地震](https://catalog.data.metro.tokyo.lg.jp/dataset/t000003d2000000390)。墨田区39地点。言問小学校で50 mメッシュの計測震度6.247。 |
+| 確率論的地震ハザード | [防災科研 J-SHIS API](https://www.j-shis.bosai.go.jp/api-pshm-meshinfo)、2024年版（NIED作成版）。言問小学校は全地震・平均ケース、30年以内に震度6弱以上81.62 %。 |
+| 表層地盤 | [防災科研 J-SHIS API](https://www.j-shis.bosai.go.jp/api-sstruct-meshinfo)、V4。言問小学校の250 mメッシュは砂州・砂礫州、AVS30 156.9 m/s、最大速度増幅率2.22。 |
 | 標高 | 国土地理院の標高API（2026-12-18取得）。墨田区39地点。言問小学校は地盤標高 −0.4 m（1 mレーザ）。地盤標高と浸水深は別の表示項目です。 |
 
 台風では、洪水・内水・高潮・土砂災害の各レイヤーを示します。対象範囲は、提供元が
 明示したポリゴンを `coverage_file` に登録した場合に照合できます。区域ポリゴンだけの資料は
 交差なしでも「対象範囲は未確認」と表示します。境界・区域内・確認済み対象範囲内での交差なし・
-対象範囲外・未整備・読み込み失敗は別の表示です。今回収録した4資料の地点確認では、
-対象範囲そのものを確認できる別ポリゴンは使用していません。
-内水氾濫と想定地震は配信資料未整備です。地震の震度分布とJ-SHISの確率論的資料を
-登録する場合、別の出典IDで `indicator` と `scenario` を明記します。
+対象範囲外・未整備・読み込み失敗は別の表示です。地図の対象範囲を示す別ポリゴンが収録されていない浸水・土砂資料では、該当なしを確認できません。
+地震の想定震度・確率論的ハザード・表層地盤には、個別の出典IDと `indicator`・`scenario` を記録します。
 
 #### 地点データの更新とローカル取り込み
 
@@ -543,6 +545,7 @@ GeometryCollectionは面の成分を取り出します。この切り出し範�
 | レイヤー | 原本 | `category_field`・分類 |
 | --- | --- | --- |
 | 河川洪水 | `A31-22_20_5339_SHP.zip` の `A31-20-22_20_5339.shp` | `A31_201`、公式の浸水深ランクコード |
+| 内水氾濫 | 郡山市の `naisuihanran05miman.zip`、`naisuihanran05-1.zip`、`naisuihanran1-2.zip`、`naisuihanran2-5.zip` | ZIPごとの区分を属性に追記して結合（0.5 m未満、0.5–1 m、1–2 m、2–5 m） |
 | 高潮 | `A49-20_13.GML.zip` | `A49_003`、原典の浸水深ラベル |
 | 土砂災害 | `A33-18_13_GML.zip` | `A33_002` の 1＝警戒、2＝特別警戒。`detail_field: A33_001` の 1＝急傾斜地の崩壊、2＝土石流、3＝地すべり |
 | 津波 | `A40-20_14_GML.zip` | `A40_003`、原典の浸水深ラベル |
@@ -573,12 +576,46 @@ GSI標高は施設座標で照会し、施設IDをキーとした `elevation.obs
 給水設備の基数、車いす対応トイレ、初期備蓄の採用値には出典を残します。食料・水は同じ施設の
 両方を確認できた場合に初期在庫へ採用します。利用者が両方を入力すればそちらが優先されます。
 
-「訓練で設定する設備停止」では、プレビューで生成した設備を選び、開始分・復旧分を指定します。
-設備の1ユニット停止、給水設備の断水、指定設備への電源供給停止を扱います。停電で影響する
-設備は利用者が明示したものです。シナリオの承認後にWASMが停止と復旧を処理し、
-ハザードや標高から停止条件を作ることはありません。区画の時限閉鎖はこの入力の対象外です。
+墨田区の2025-07-29更新の公式一覧から、指定避難所37件を施設名と住所でGSIに照合し、
+「誰でもトイレ」「エレベーター」の有無を参照項目として収録しました。有無欄から台数は
+算出しません。住所・名称を確定できなかった行は適用を見送っています。
 
-Cloudから墨田区・横浜市の自治体サイト、東京都のデータカタログ、J-SHISへの接続は
-ネットワーク設定で拒否されました。公式の施設台帳・備蓄、内水氾濫、想定地震の震度分布・J-SHISの
-実データは今回の配信物に含まれていません。施設条件・断水・停電の検証には合成データと
-利用者入力を使いました。
+松阪市の2026-08-12カタログ掲載版では、指定避難所CSVの共通ID・名称・住所・座標をGSIと
+照合し、106施設の想定収容人数を登録しています。飯高地域振興局の公表値は110人です。
+
+彦根市の2026-03-31時点の災害備蓄品一覧は、施設名・住所と座標が一致した城南小学校・
+河瀬小学校の2件を使います。飲料水は500 mL入りの本数からmLに換算し、食料は
+カンパン・クラッカー、アルファ米、お粥の食数を合算します。城南小学校は216 L・880食、
+河瀬小学校は132 L・890食です。倉庫や座標差のある施設は、避難所との対応を追加確認して
+から登録してください。仮設トイレやろ水機の備蓄数は、常設のトイレ・給水設備の数に含めません。
+
+「訓練で設定する設備停止」では、設備の1ユニット停止、給水設備の断水、指定設備への
+電源供給停止、選択した区画への入場制限を設定できます。「停止条件を追加」で複数登録できます。
+開始分・復旧分・対象を承認した
+シナリオへ保存します。区画の制限中は入場経路を閉じ、区画内の設備を停止します。
+退出は可能です。就寝区画も対象にできます。受付と全区画を結ぶ共用通路は、現在の合成平面では入場制限の対象外です。
+WASMで指定時刻に発動・復旧し、ハザードや標高は停止条件の作成に使用しません。
+
+#### 取得環境と再現手順
+
+Cloudの既定プロキシでは一部の自治体、東京都データカタログ、J-SHISへのHTTP CONNECT
+が403になります。このCloud環境の公開済み設定では、対象ホストの追加許可要求が拒否
+されました。GitHubホストのランナーから同じ公式資料の取得を確認しました。
+`地域の公式資料を確認` では、公開ファイルをダウンロードして短期の成果物
+`official-regional-sources` を作ります。GitHub Secretsや公開サイトへの書き込みは不要です。
+ブランチに登録した検証済み地点データは取得に失敗しても保持されます。
+取得済みファイルのローカル持ち込みもできます。
+
+東京都の資料に付属する「震度分布のメッシュコード体系」に従い、標準3次メッシュを
+緯度・経度とも20分割します。CSVの計測震度と照合した地点だけを書き出します。
+
+```bash
+python scripts/prepare_tokyo_intensity.py "$TOKYO_INTENSITY_CSV" "$OBSERVATIONS" \
+  --shelter-csv "$GSI_SHELTER_CSV"
+python scripts/prepare_jshis_points.py
+```
+
+J-SHISの取得では墨田区のGSI座標を使い、確率と地盤を別のファイルに出力します。
+レスポンスの版・メッシュコード・座標・値を検証するため、APIが使える環境で実行し、
+差分を確認してから `deploy/region-data/geography/` に反映します。
+ブラウザーはビルド済みの自治体・災害別JSONだけを読み込みます。

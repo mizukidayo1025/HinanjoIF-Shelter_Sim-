@@ -290,6 +290,14 @@ def test_municipal_conditions_need_a_unique_verified_crosswalk(tmp_path):
     assert candidates["A"]["values"] == {"food_meal_units": 100, "water_station_count": 2}
     assert candidates["A"]["value_sources"]["food_meal_units"] == "TEST-TOWN-INVENTORY"
     assert "values" not in candidates["B"]
+    (tmp_path / "facility.csv").write_text(
+        "id,name,address,lat,lon,water,food,stations\nA,防災館,旧住所,35.7,139.8,,100,2\n",
+        encoding="utf-8",
+    )
+    crosswalk = town.model_copy(update={"columns": town.columns | {"gsi_id": "id"}})
+    with pytest.raises(ValueError, match="conflict with the registered name or address"):
+        municipal_facilities(crosswalk, tmp_path, {"GSI-A": match.copy()}, {})
+
 
 
 def test_point_receipt_does_not_follow_an_id_when_its_location_changes(tmp_path):
@@ -354,3 +362,13 @@ def test_dem_missing_value_and_changed_point_stay_unconfirmed(tmp_path):
     assert elevation_data(recipe, tmp_path, points, {}) == {
         "GSI-C": {"metres": -0.4, "resolution": None, "source_id": "TEST-DEM"}
     }
+
+
+def test_tokyo_mesh_matches_official_diagram(monkeypatch):
+    import importlib
+
+    monkeypatch.syspath_prepend(str(CENSUS_RECIPE.parents[2] / "scripts"))
+    mesh_code = importlib.import_module("prepare_tokyo_intensity").mesh_code
+    # Tokyo's diagram example: third mesh 53394525, row 14 and column 08.
+    assert mesh_code("35.689375", "139.6928125") == "533945251408"
+    assert mesh_code("35.718654", "139.811318") == "533946640418"

@@ -11,20 +11,67 @@ from pathlib import Path
 
 from probe_estat import measure
 
-TABLES = {
-    "0003445097": ("cat03", [f"{n:02}" for n in range(21)] + ["24", "R6"],
-                   {"cdTab": "2020_01", "cdCat01": "0", "cdCat02": "0"}, "人"),
-    "0003445278": ("cat01", [f"{n:02}" for n in range(11)], {"cdTab": "2020_16"}, "世帯"),
+HOUSEHOLD_TABLE = "0003445278"
+AGE_TABLES = {
+    "01": "8003006783",
+    "02": "8003006747",
+    "03": "8003006760",
+    "04": "8003006765",
+    "05": "8003006766",
+    "06": "8003006791",
+    "07": "8003006755",
+    "08": "8003006756",
+    "09": "8003006769",
+    "10": "8003006778",
+    "11": "8003006762",
+    "12": "8003006752",
+    "13": "8003006792",
+    "14": "8003006761",
+    "15": "8003006774",
+    "16": "8003006784",
+    "17": "8003006771",
+    "18": "8003006753",
+    "19": "8003006758",
+    "20": "8003006775",
+    "21": "8003006782",
+    "22": "8003006767",
+    "23": "8003006757",
+    "24": "8003006776",
+    "25": "8003006787",
+    "26": "8003006764",
+    "27": "8003006751",
+    "28": "8003006777",
+    "29": "8003006763",
+    "30": "8003006772",
+    "31": "8003006790",
+    "32": "8003006754",
+    "33": "8003006779",
+    "34": "8003006785",
+    "35": "8003006793",
+    "36": "8003006759",
+    "37": "8003006780",
+    "38": "8003006781",
+    "39": "8003006786",
+    "40": "8003006768",
+    "41": "8003006788",
+    "42": "8003006749",
+    "43": "8003006789",
+    "44": "8003006770",
+    "45": "8003006773",
+    "46": "8003006750",
+    "47": "8003006748",
 }
+AGE_CATEGORIES = [f"{number * 10:04}" for number in range(1, 21)]
+
 LIMIT = 4000
 
 
 def capture(table, key, areas=None):
-    axis, categories, filters, unit = TABLES[table]
-    params = {
-        "statsDataId": table, "cdTime": "2020000000", "limit": LIMIT,
-        f"cdCat{axis[3:]}": ",".join(categories), **filters,
-    }
+    is_age = table in AGE_TABLES.values()
+    categories = AGE_CATEGORIES if is_age else [f"{n:02}" for n in range(11)]
+    unit = "人" if is_age else "世帯"
+    filters = {"cdCat02": "1"} if is_age else {"cdTab": "2020_16", "cdTime": "2020000000"}
+    params = {"statsDataId": table, "limit": LIMIT, "cdCat01": ",".join(categories), **filters}
     if areas is not None:
         params["cdArea"] = ",".join(areas)
     rows = defaultdict(dict)
@@ -43,11 +90,11 @@ def capture(table, key, areas=None):
         if not isinstance(cells, list):
             cells = [cells]
         for cell in cells:
-            code, category = cell["@area"], cell[f"@{axis}"]
+            code, category = cell["@area"], cell["@cat01"]
             if (
                 re.fullmatch(r"\d{5}", code)
                 and category in categories
-                and cell["@time"] == "2020000000"
+                and (cell.get("@cat02") == "1" if is_age else cell.get("@time") == "2020000000")
                 and cell["@unit"] == unit
                 and re.fullmatch(r"\d{1,10}", str(cell.get("$", "")))
                 and not cell.get("@annotation")
@@ -68,26 +115,33 @@ def capture(table, key, areas=None):
 
 
 def national_population(key):
-    # The age table's default key range includes prefectures and designated cities only.
-    # The municipal household table supplies the explicit area keys for the age requests.
-    households = capture("0003445278", key)
-    areas = sorted(code for code in households if code[:2] in {f"{n:02}" for n in range(1, 48)})
-    chunks = [areas[start:start + 60] for start in range(0, len(areas), 60)]
+    households = capture(HOUSEHOLD_TABLE, key)
+    groups = [
+        (table, sorted(code for code in households if code.startswith(pref)))
+        for pref, table in AGE_TABLES.items()
+    ]
+    chunks = [(table, codes[start:start + 60]) for table, codes in groups for start in range(0, len(codes), 60)]
     ages = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        for rows in pool.map(lambda codes: capture("0003445097", key, codes), chunks):
+        for rows in pool.map(lambda group: capture(group[0], key, group[1]), chunks):
             ages.update(rows)
     result = {}
     for code in sorted(ages.keys() & households.keys()):
         age, home = ages[code], households[code]
-        if any(not set(spec[1]) <= row.keys() for spec, row in zip(TABLES.values(), (age, home), strict=True)):
+        if not set(AGE_CATEGORIES) <= age.keys() or len(home) != 11:
             continue
-        bands = [age[f"{n:02}"] for n in range(1, 21)] + [age["R6"]]
+        bands = [age[f"{n * 10:04}"] for n in range(2, 17)] + [age["0200"]]
         sizes = [home[f"{n:02}"] for n in range(1, 11)]
-        if sum(bands) == age["00"] - age["24"] > 0 and sum(sizes) == home["00"] > 0:
-            result[code] = [bands, sizes]
-    if len(result) < 1700 or result.get("13107", [[0], [0]])[0][0] != 10445 or result.get("13107", [[0], [0]])[1][0] != 75960:
-        raise ValueError(f"only {len(result)} areas or reviewed Sumida references did not reconcile")
+        if (
+            sum(bands[:3]) == age["0170"]
+            and sum(bands[3:13]) == age["0180"]
+            and sum(bands[13:]) == age["0190"]
+            and 0 < sum(bands) <= age["0010"]
+            and sum(sizes) == home["00"] > 0
+        ):
+            result[code] = [AGE_TABLES[code[:2]], bands, sizes]
+    if len(result) < 1700 or result.get("27218", ["", [0]])[1][0] != 4110:
+        raise ValueError(f"only {len(result)} areas or reviewed Daito reference did not reconcile")
     return result
 
 
@@ -128,7 +182,7 @@ def main():
     rows = national_population(key)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(gzip.compress(json.dumps(
-        {"schema_version": 1, "tables": list(TABLES), "regions": rows},
+        {"schema_version": 1, "household_table": HOUSEHOLD_TABLE, "regions": rows},
         separators=(",", ":"),
     ).encode(), mtime=0))
     print(f"{len(rows)} areas reconcile on both census axes")

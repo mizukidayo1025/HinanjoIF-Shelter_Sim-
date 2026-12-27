@@ -1,24 +1,30 @@
 """Download reviewed public regional source files for the offline build."""
 
 import concurrent.futures
+import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 
 def download(target, name, url):
-    try:
-        with urlopen(
-            Request(url, headers={"User-Agent": "ShelterSim regional-data research"}), timeout=45
-        ) as response:
-            data = response.read(45 * 2**20 + 1)
-            if len(data) > 45 * 2**20:
-                raise ValueError("source is larger than the acquisition limit")
-            (target / name).write_bytes(data)
-            print("DOWNLOADED", name, len(data), response.url)
-            return True
-    except (OSError, ValueError) as error:
-        print("FAIL", name, type(error).__name__, getattr(error, "code", ""))
-        return False
+    for attempt in range(2):
+        try:
+            with urlopen(
+                Request(url, headers={"User-Agent": "ShelterSim regional-data research"}),
+                timeout=25,
+            ) as response:
+                data = response.read(45 * 2**20 + 1)
+                if len(data) > 45 * 2**20:
+                    raise ValueError("source is larger than the acquisition limit")
+                (target / name).write_bytes(data)
+                print("DOWNLOADED", name, len(data))
+                return True
+        except (OSError, ValueError) as error:
+            print("FAIL", name, type(error).__name__, getattr(error, "code", ""))
+            if attempt == 0 and isinstance(error, OSError):
+                time.sleep(3)
+            else:
+                return False
 
 
 def main():
@@ -38,8 +44,12 @@ def main():
         "matsusaka-shelters.csv": "https://data.bodik.jp/dataset/14e2a0ea-0507-4ab7-a37b-2b921a8c990b/resource/d438b3d7-03dc-4305-a98c-7eb0e7a6cde4/download/evacuation-shelter.csv",
         "hikone-stocks.csv": "https://data.bodik.jp/dataset/c85e2a0d-7822-4a42-aa08-1c8677983c93/resource/6c45fdf3-0363-4cf9-b1b8-5280513df2c6/download/saigai_bichiku_list_20260331.csv",
     }
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-        results = list(pool.map(lambda entry: download(target, *entry), sources.items()))
+    # Fetch the two files from BODIK serially to avoid parallel requests to that host.
+    municipal = {name: url for name, url in sources.items() if url.startswith("https://data.bodik.jp/")}
+    other = {name: url for name, url in sources.items() if name not in municipal}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda entry: download(target, *entry), other.items()))
+    results.extend(download(target, name, url) for name, url in municipal.items())
     if not all(results):
         raise SystemExit("Some official files could not be downloaded; keep the last verified data.")
 

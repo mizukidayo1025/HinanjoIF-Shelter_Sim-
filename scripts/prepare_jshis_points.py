@@ -42,7 +42,7 @@ def capture(layer, points):
                 JSHIS
                 + endpoint
                 + "?"
-                + urlencode(options | {"position": f"{lon},{lat}", "epsg": 4612}, safe=",")
+                + urlencode(options | {"position": f"{lon},{lat}", "epsg": 4326}, safe=",")
             )
             try:
                 raw[grid] = json.loads(read(url, 512_000))

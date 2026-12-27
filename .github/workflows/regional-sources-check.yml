@@ -13,13 +13,14 @@ permissions:
   contents: read
 
 jobs:
-  probe:
+  acquire:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/probe_regional_sources.py
       - run: python3 scripts/prepare_jshis_points.py
+        if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

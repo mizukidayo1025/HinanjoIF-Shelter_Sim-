@@ -107,15 +107,20 @@ def main():
                 "limit": 500, "searchKind": 2,
             }, key)
             results[term] = answer["DATALIST_INF"].get("TABLE_INF", []) if answer else []
-        for table in ("0003445078", "0003445097"):
+        def inspect(table):
             answer = measure("getStatsData", {
                 "statsDataId": table, "cdArea": "27218", "cdTime": "2020000000",
-                "limit": 300, "metaGetFlg": "Y",
+                "limit": 500, "metaGetFlg": "Y",
             }, key)
-            if answer:
-                entry = answer["STATISTICAL_DATA"]
-                results[table] = {k: entry[k] for k in ("TABLE_INF", "RESULT_INF", "DATA_INF")}
-                results[table]["axes"] = [item for item in entry["CLASS_INF"]["CLASS_OBJ"] if item["@id"] not in {"area", "time"}]
+            if not answer:
+                return table, None
+            entry = answer["STATISTICAL_DATA"]
+            info = {k: entry[k] for k in ("TABLE_INF", "RESULT_INF", "DATA_INF")}
+            info["axes"] = [item for item in entry["CLASS_INF"]["CLASS_OBJ"] if item["@id"] not in {"area", "time"}]
+            return table, info
+        tables = [f"{number:010}" for number in range(3445081, 3445099)] + ["8003006751"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results.update((table, info) for table, info in pool.map(inspect, tables) if info is not None)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
         return
